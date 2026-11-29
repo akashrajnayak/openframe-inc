@@ -47,6 +47,7 @@ import { lmsService } from '../services/lmsService';
 import { standaloneMockService } from '../services/standaloneMockService';
 import { CourseThumbnail } from '../components/common/CourseThumbnail';
 import { CourseEnrollmentModal } from '../components/common/CourseEnrollmentModal';
+import { AdminCertificateContactCard } from '../components/common/AdminCertificateContactCard';
 import { GoogleSignInButton } from '../components/common/GoogleSignInButton';
 import { SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES } from '../utils/searchIntelligence';
 import {
@@ -1274,7 +1275,7 @@ export const CourseLearningPage: React.FC = () => {
               onClick={() => setEnrollModalOpen(true)}
               className="flex-1 py-3 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center transition-colors cursor-pointer whitespace-nowrap shadow-sm"
             >
-              Enroll Now &rarr; Open Learning Workspace
+              Complete Student KYC &rarr; Unlock Learning Workspace
             </button>
             <button
               type="button"
@@ -3128,6 +3129,32 @@ export const CourseLearningPage: React.FC = () => {
                   )}
                 </div>
               )}
+
+              {/* Direct Admin Contact Card for Certificate Issuance */}
+              <AdminCertificateContactCard
+                context={{
+                  studentName: progress?.studentName || studentProfile?.fullName || currentUser?.displayName || undefined,
+                  studentEmail: progress?.studentEmail || studentProfile?.email || currentUser?.email || undefined,
+                  registrationNumber: progress?.registrationNumber || studentProfile?.registrationNumber || undefined,
+                  studentIdNumber: studentProfile?.studentIdNumber || undefined,
+                  mobileNumber: certAddressForm.mobileNumber || studentProfile?.mobileNumber || undefined,
+                  address: [
+                    certAddressForm.flatNumber,
+                    certAddressForm.homeAddress,
+                    certAddressForm.streetAddress,
+                    studentProfile?.city,
+                    certAddressForm.state,
+                    certAddressForm.pincode,
+                  ]
+                    .filter(Boolean)
+                    .join(', '),
+                  state: certAddressForm.state || studentProfile?.state || undefined,
+                  pincode: certAddressForm.pincode || studentProfile?.pincode || undefined,
+                  courseTitle: course?.title,
+                  courseId: course?.id,
+                  certificateId: certificate?.certificateId,
+                }}
+              />
 
               {(!certificate || certificate.status === 'Revision Requested') && (
                 <form

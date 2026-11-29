@@ -859,69 +859,55 @@ export const CourseDetailPage: React.FC = () => {
                 </span>
               </div>
 
-              {/* Fee & Enrollment Policy Card */}
-              {(() => {
-                const pricing = compute90PercentCoursePricing({
-                  category: course.category,
-                  title: course.title,
-                  level: course.level,
-                  educationLevels: course.educationLevels,
-                  existingPrice: course.price,
-                });
-                return (
-                  <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-50/80 to-blue-50/70 border border-emerald-200/80 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-[#123D32] font-bold">
-                      <span className="inline-flex items-center space-x-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#123D32]" />
-                        <span>90% OpenFrame Grant · Verified Track</span>
-                      </span>
-                      <span className="text-emerald-800">{pricing.bandLabel}</span>
-                    </div>
-                    <div className="flex items-baseline gap-2.5 tabular-nums">
-                      <span className="text-2xl font-extrabold text-slate-900 leading-tight">
-                        {formatInr(pricing.finalPriceInr)}
-                      </span>
-                      <span className="text-sm font-medium text-slate-400 line-through">
-                        {formatInr(pricing.marketBenchmarkPriceInr)}
-                      </span>
-                      <span className="text-xs font-bold text-[#123D32]">
-                        {pricing.discountPercent}% Off Market
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 leading-relaxed pt-0.5">
-                      One-time subsidized certification fee (₹300–₹2,500 range). Includes structured Parts &amp; Modules, YouTube lecture integration, Quinn AI verification test (≥70%), and QR-verified official certificate upon completing all 7 mandatory address &amp; contact verification fields.
-                    </p>
-                    {(course.board || course.gradeLevel) && (
-                      <div className="pt-1 text-[11px] font-medium text-[#14213D]">
-                        {[course.board, course.gradeLevel, course.language].filter(Boolean).join(' · ')}
-                      </div>
-                    )}
+              {/* Direct Student KYC Enrollment & Admin Certification Card */}
+              <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-50/80 to-blue-50/70 border border-emerald-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-[#123D32] font-bold">
+                  <span className="inline-flex items-center space-x-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#123D32]" />
+                    <span>Direct Student KYC Enrollment</span>
+                  </span>
+                  <span className="text-emerald-800">Open Access</span>
+                </div>
+                <div className="flex items-baseline gap-2.5">
+                  <span className="text-xl font-extrabold text-slate-900 leading-tight">
+                    Enroll with Student KYC
+                  </span>
+                  <span className="text-xs font-bold text-[#123D32]">
+                    No Online Payment
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed pt-0.5">
+                  Submit your Student KYC details (Name, Student ID, Mobile Number, Full Address &amp; State) to unlock structured modules, curated lectures, Quinn AI tutor, and quizzes immediately. After completing the course, contact the OpenFrame Admin directly to get your official certificate.
+                </p>
+                {(course.board || course.gradeLevel) && (
+                  <div className="pt-1 text-[11px] font-medium text-[#14213D]">
+                    {[course.board, course.gradeLevel, course.language].filter(Boolean).join(' · ')}
                   </div>
-                );
-              })()}
+                )}
+              </div>
 
-              {/* Razorpay Checkout -> Open Learning Workspace Action Buttons */}
+              {/* Student KYC Enrollment -> Open Learning Workspace Action Buttons */}
               <div className="space-y-2.5 pt-1">
                 {!hasPaidEnrollment ? (
                   <>
-                    {/* Step 1: Razorpay Checkout */}
+                    {/* Step 1: Student KYC Enrollment */}
                     <button
                       type="button"
                       onClick={() => setIsRegModalOpen(true)}
                       className="w-full py-3.5 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center flex items-center justify-center space-x-2 transition-all shadow-md cursor-pointer"
                     >
                       <GraduationCap className="w-4 h-4 text-emerald-300" />
-                      <span>1. Pay via Razorpay &amp; Unlock Course Workspace</span>
+                      <span>1. Enroll with Student KYC &amp; Unlock Course</span>
                     </button>
 
-                    {/* Step 2: Admin Certification Track info */}
+                    {/* Step 2: Direct Admin Contact for Certificate */}
                     <button
                       type="button"
                       onClick={() => setIsRegModalOpen(true)}
-                      className="w-full py-2.5 px-4 rounded-xl bg-blue-50 border border-blue-200 hover:bg-blue-100 text-blue-900 font-bold text-xs text-center flex items-center justify-center space-x-1.5 transition-colors cursor-pointer"
+                      className="w-full py-2.5 px-4 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-950 font-bold text-xs text-center flex items-center justify-center space-x-1.5 transition-colors cursor-pointer"
                     >
-                      <Award className="w-3.5 h-3.5 text-blue-700" />
-                      <span>2. Complete Course &rarr; Admin Certification Approval</span>
+                      <Award className="w-3.5 h-3.5 text-amber-700" />
+                      <span>2. Complete Course &rarr; Contact Admin for Certificate</span>
                     </button>
                   </>
                 ) : (

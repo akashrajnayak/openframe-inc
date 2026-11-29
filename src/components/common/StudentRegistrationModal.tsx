@@ -8,15 +8,12 @@ import {
   MapPin,
   Calendar,
   CheckCircle2,
-  Sparkles,
-  HelpCircle,
-  Globe,
   ShieldCheck,
   ArrowRight,
   AlertCircle,
-  CreditCard,
-  ExternalLink,
-  RefreshCw,
+  IdCard,
+  BookOpen,
+  Loader2,
 } from 'lucide-react';
 import { useRouter } from '../../router/RouterContext';
 import { useAuth } from '../../context/AuthContext';
@@ -24,21 +21,10 @@ import { submitStudentRegistration } from '../../services/firebase';
 import { lmsService } from '../../services/lmsService';
 import { marketplaceService, cacheYouTubeCourse } from '../../services/marketplaceService';
 import { standaloneMockService } from '../../services/standaloneMockService';
+import { storageService } from '../../services/storageService';
 import { SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES } from '../../utils/searchIntelligence';
-import {
-  ALL_INDIAN_STATES_AND_UTS,
-  compute90PercentCoursePricing,
-  formatInr,
-  validateCertificateAddressDetails,
-} from '../../utils/pricingEngine';
-import {
-  fetchLiveRazorpayConfig,
-  launchLiveRazorpayPayment,
-  createRazorpayPaymentLink,
-  checkRazorpayPaymentLinkStatus,
-  type LiveRazorpayConfig,
-  type HostedRazorpayPaymentLink,
-} from '../../services/razorpayCheckoutService';
+import { ALL_INDIAN_STATES_AND_UTS } from '../../utils/pricingEngine';
+import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 
 interface StudentRegistrationModalProps {
   isOpen: boolean;
@@ -58,14 +44,14 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   courseCategory = 'Information Technology',
 }) => {
   const { navigate } = useRouter();
-  const { currentUser } = useAuth();
+  const { currentUser, studentProfile } = useAuth();
 
-  // Form fields
+  // Student KYC Form fields
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [alternativeMobileNumber, setAlternativeMobileNumber] = useState('');
-  const [whatsappNumber, setWhatsappNumber] = useState('');
   const [emailAddress, setEmailAddress] = useState('');
+  const [studentIdNumber, setStudentIdNumber] = useState('');
   const [dob, setDob] = useState('');
   const [gender, setGender] = useState('');
   const [state, setState] = useState('Karnataka');
@@ -79,883 +65,703 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   const [parentName, setParentName] = useState('');
   const [parentMobile, setParentMobile] = useState('');
   const [guardianConsentAccepted, setGuardianConsentAccepted] = useState(false);
-  const [gpsConsentAccepted, setGpsConsentAccepted] = useState(false);
-  const [gpsCoordinates, setGpsCoordinates] = useState<{ lat: number; lng: number } | undefined>(undefined);
   const [currentQualification, setCurrentQualification] = useState('College / Engineering Student');
   const [schoolCollegeName, setSchoolCollegeName] = useState('');
-  const [preferredLearningMode, setPreferredLearningMode] = useState<'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'>('Hybrid / Practical Labs');
-  const [notes, setNotes] = useState('');
+  const [preferredLearningMode, setPreferredLearningMode] = useState<
+    'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'
+  >('Hybrid / Practical Labs');
   const [consentAccepted, setConsentAccepted] = useState(true);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submissionSuccess, setSubmissionSuccess] = useState(false);
-  const [applicationId, setApplicationId] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [razorpayConfig, setRazorpayConfig] = useState<LiveRazorpayConfig | null>(null);
-  const [hostedLink, setHostedLink] = useState<HostedRazorpayPaymentLink | null>(null);
-  const [creatingLink, setCreatingLink] = useState(false);
-  const [checkingLink, setCheckingLink] = useState(false);
-  const [verifiedPaymentId, setVerifiedPaymentId] = useState('');
-
-  const coursePricing = compute90PercentCoursePricing({
-    id: courseId || videoId || courseTitle,
-    title: courseTitle,
-    category: courseCategory,
-  });
+  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [resolvedRegId, setResolvedRegId] = useState('');
+  const [unlockedCourseId, setUnlockedCourseId] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
-    setHostedLink(null);
-    setVerifiedPaymentId('');
-    fetchLiveRazorpayConfig()
-      .then((cfg) => setRazorpayConfig(cfg))
-      .catch(() => {});
-  }, [isOpen]);
+    setIsSubmitted(false);
+    const activeUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
+    const localProfile = standaloneMockService.getUserData(activeUid);
+    setFullName(studentProfile?.fullName || currentUser?.displayName || localProfile?.fullName || '');
+    setEmailAddress(studentProfile?.email || currentUser?.email || localProfile?.email || '');
+    setMobileNumber(studentProfile?.mobileNumber || localProfile?.phone || '');
+    setAlternativeMobileNumber(studentProfile?.alternativeMobileNumber || '');
+    setStudentIdNumber(studentProfile?.studentIdNumber || '');
+    setDob(studentProfile?.dob || '');
+    setState(studentProfile?.state || 'Karnataka');
+    setDistrict(studentProfile?.district || '');
+    setCity(studentProfile?.city || '');
+    setHomeAddress(studentProfile?.homeAddress || '');
+    setHouseNumber(studentProfile?.flatNumber || studentProfile?.houseNumber || '');
+    setStreetAddress(studentProfile?.streetAddress || '');
+    setPincode(studentProfile?.pincode || '');
+    setSchoolCollegeName(studentProfile?.institution || '');
+  }, [isOpen, currentUser, studentProfile]);
 
-  const isMinor = (() => {
-    if (!dob) return false;
-    const d = new Date(dob);
-    if (Number.isNaN(d.getTime())) return false;
-    const now = new Date();
-    let age = now.getFullYear() - d.getFullYear();
-    const m = now.getMonth() - d.getMonth();
-    if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age--;
-    return age < 18;
-  })();
-
-  const handleToggleGps = (checked: boolean) => {
-    setGpsConsentAccepted(checked);
-    if (!checked) {
-      setGpsCoordinates(undefined);
-      return;
-    }
-    if (typeof navigator !== 'undefined' && navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setGpsCoordinates({
-            lat: Number(pos.coords.latitude.toFixed(5)),
-            lng: Number(pos.coords.longitude.toFixed(5)),
-          });
-        },
-        () => {},
-        { timeout: 6000 }
-      );
-    }
+  const computeAge = (dateStr: string): number | null => {
+    if (!dateStr) return null;
+    const birth = new Date(dateStr);
+    if (Number.isNaN(birth.getTime())) return null;
+    const today = new Date();
+    let age = today.getFullYear() - birth.getFullYear();
+    const m = today.getMonth() - birth.getMonth();
+    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
+    return age >= 0 && age < 120 ? age : null;
   };
+
+  const age = computeAge(dob);
+  const isMinor = age !== null && age < 18;
 
   if (!isOpen) return null;
 
-  const targetLearnPath = videoId
-    ? `/learn/video/${encodeURIComponent(videoId)}`
-    : courseId && courseId !== 'VIDEO-SELECT'
-    ? `/learn/${encodeURIComponent(courseId)}`
-    : '/marketplace';
-
-  const validateRegistrationForm = (): boolean => {
-    setErrorMsg('');
-    if (!fullName.trim() || !emailAddress.trim()) {
-      setErrorMsg('Please complete Full Name and Email Address.');
-      return false;
-    }
-
-    const addressCheck = validateCertificateAddressDetails({
-      homeAddress,
-      flatNumber: houseNumber,
-      streetAddress,
-      pincode,
-      mobileNumber,
-      alternativeMobileNumber,
-      state,
-    });
-    if (!addressCheck.valid) {
-      setErrorMsg(addressCheck.error || 'Please complete all 7 mandatory certificate address and mobile fields.');
-      return false;
-    }
-
-    if (isMinor && (!parentName.trim() || parentMobile.trim().length < 10 || !guardianConsentAccepted)) {
-      setErrorMsg('Parent / Guardian name, 10-digit mobile number, and Guardian Consent are mandatory for learners under 18.');
-      return false;
-    }
-
-    if (!razorpayConfig?.configured) {
-      setErrorMsg(
-        razorpayConfig?.note ||
-          'Razorpay payment gateway is currently being configured by the administrator. Please try again shortly.'
-      );
-      return false;
-    }
-    return true;
-  };
-
-  const completeVerifiedRegistration = async (payment: {
-    orderId: string;
-    paymentId: string;
-    verifiedAt: string;
-    amountInr: number;
-  }) => {
-    const generatedId = `OF-APP-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
-    const recordUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-    const targetCourseId = videoId ? `yt_${videoId}` : courseId && courseId !== 'VIDEO-SELECT' ? courseId : 'OF-ADMISSION';
-
-    const payload = {
-      fullName: fullName.trim(),
-      mobileNumber: mobileNumber.trim(),
-      alternativeMobileNumber: alternativeMobileNumber.trim(),
-      whatsappNumber: whatsappNumber.trim() || mobileNumber.trim(),
-      emailAddress: emailAddress.trim().toLowerCase(),
-      dob: dob || '',
-      gender: gender || undefined,
-      country: 'India',
-      state: state.trim(),
-      district: district.trim() || city.trim() || 'Bengaluru Urban',
-      city: city.trim() || 'Bengaluru',
-      homeAddress: homeAddress.trim(),
-      flatNumber: houseNumber.trim(),
-      houseNumber: houseNumber.trim(),
-      streetAddress: streetAddress.trim(),
-      pincode: pincode.trim(),
-      preferredLanguage,
-      schoolCollegeName: schoolCollegeName.trim() || 'Independent / Self-Paced',
-      currentClassQualification: currentQualification,
-      interestedCourse: courseTitle ? `${courseTitle} (${targetCourseId})` : 'OpenFrame Certified Learning Programme',
-      parentName: parentName.trim() || undefined,
-      parentMobile: parentMobile.trim() || undefined,
-      isMinor,
-      guardianConsentAccepted: isMinor ? guardianConsentAccepted : undefined,
-      gpsConsentAccepted,
-      gpsCoordinates: gpsConsentAccepted ? gpsCoordinates : undefined,
-      preferredLearningMode,
-      consentAccepted,
-      registeredAt: new Date().toISOString(),
-      status: 'Registered' as const,
-      internalNotes: `Razorpay Verified (${formatInr(payment.amountInr)} · Ref ${payment.paymentId} · Order ${payment.orderId}). Category: ${courseCategory}. Student Notes: ${notes || 'None'}. Application ID: ${generatedId}`,
-    };
-
-    standaloneMockService.saveReservation({
-      userId: recordUid,
-      studentName: payload.fullName,
-      email: payload.emailAddress,
-      phone: payload.mobileNumber,
-      courseId: targetCourseId,
-      courseTitle: courseTitle || 'OpenFrame Certified Learning Programme',
-      courseCategory,
-      departmentOrLevel: payload.currentClassQualification,
-      notes: payload.internalNotes,
-    });
-    standaloneMockService.saveUserData(recordUid, {
-      fullName: payload.fullName,
-      email: payload.emailAddress,
-      phone: payload.mobileNumber,
-      degreeOrClass: payload.currentClassQualification,
-      institution: payload.schoolCollegeName,
-      city: payload.city,
-    });
-
-    try {
-      await submitStudentRegistration(payload).catch(() => {});
-      await lmsService.recordConsentRecord({
-        userId: recordUid,
-        email: payload.emailAddress,
-        fullName: payload.fullName,
-        isMinor,
-        guardianName: payload.parentName,
-        guardianMobile: payload.parentMobile,
-        dpdpConsentAccepted: consentAccepted,
-        gpsOptInAccepted: gpsConsentAccepted,
-        termsAccepted: consentAccepted,
-      });
-
-      const catalogCourse = videoId
-        ? null
-        : await marketplaceService.getCourseById(targetCourseId).catch(() => null);
-      const targetCourse = catalogCourse || ({
-        id: targetCourseId,
-        title: courseTitle,
-        category: courseCategory,
-        categoryGroup: 'Technology',
-        level: 'Beginner',
-        duration: 'Self-Paced',
-        price: payment.amountInr,
-        isFree: false,
-        courseType: videoId ? 'youtube_video' : 'standard',
-        youtubeVideoId: videoId || undefined,
-        language: preferredLanguage,
-        description: `OpenFrame certified learning workspace for ${courseTitle}.`,
-        skillsAcquired: [courseCategory],
-        status: 'Published',
-      } as any);
-      cacheYouTubeCourse(targetCourse);
-      await lmsService.enrollStudentInCourse(
-        targetCourse,
-        {
-          uid: recordUid,
-          fullName: payload.fullName,
-          email: payload.emailAddress,
-          addressDetails: {
-            homeAddress: payload.homeAddress,
-            flatNumber: payload.flatNumber,
-            streetAddress: payload.streetAddress,
-            pincode: payload.pincode,
-            mobileNumber: payload.mobileNumber,
-            alternativeMobileNumber: payload.alternativeMobileNumber,
-            state: payload.state,
-          },
-        },
-        'Paid',
-        payment.amountInr,
-        {
-          razorpayOrderId: payment.orderId,
-          razorpayPaymentId: payment.paymentId,
-          paymentGateway: 'Razorpay',
-          verifiedAt: payment.verifiedAt,
-        }
-      );
-    } catch (firestoreErr) {
-      console.warn('Firestore write fallback to local storage:', firestoreErr);
-    }
-
-    try {
-      const stored = JSON.parse(localStorage.getItem('openframe_student_applications') || '[]');
-      stored.unshift({
-        id: generatedId,
-        ...payload,
-      });
-      localStorage.setItem('openframe_student_applications', JSON.stringify(stored));
-    } catch (storageErr) {
-      console.warn('LocalStorage error:', storageErr);
-    }
-
-    setVerifiedPaymentId(payment.paymentId);
-    setApplicationId(generatedId);
-    setHostedLink(null);
-    setSubmissionSuccess(true);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!validateRegistrationForm()) return;
+    setErrorMsg('');
+
+    const cleanName = fullName.trim();
+    const cleanEmail = emailAddress.trim();
+    const cleanMobile = mobileNumber.replace(/\D/g, '');
+    const cleanAltMobile = alternativeMobileNumber.replace(/\D/g, '');
+    const cleanPin = pincode.replace(/\D/g, '');
+
+    if (!cleanName || cleanName.length < 2) {
+      setErrorMsg('Please enter your full name.');
+      return;
+    }
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (cleanMobile.length !== 10) {
+      setErrorMsg('Please enter a valid 10-digit primary mobile number.');
+      return;
+    }
+    if (cleanAltMobile.length > 0 && cleanAltMobile.length !== 10) {
+      setErrorMsg('Alternative mobile number must be 10 digits or left blank.');
+      return;
+    }
+    if (!homeAddress.trim() || !streetAddress.trim() || !city.trim()) {
+      setErrorMsg('Please complete your Home Address, Street/Area, and City.');
+      return;
+    }
+    if (!state.trim()) {
+      setErrorMsg('Please select your State / Union Territory.');
+      return;
+    }
+    if (cleanPin.length !== 6) {
+      setErrorMsg('Please enter a valid 6-digit Pin Code.');
+      return;
+    }
+    if (isMinor && (!parentName.trim() || parentMobile.replace(/\D/g, '').length < 10 || !guardianConsentAccepted)) {
+      setErrorMsg('Guardian name, 10-digit mobile, and consent are required for students under 18.');
+      return;
+    }
+    if (!consentAccepted) {
+      setErrorMsg('Please accept the Student KYC enrollment & DPDP Act 2023 consent checkbox.');
+      return;
+    }
 
     setIsSubmitting(true);
-    const recordUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-    const targetCourseId = videoId ? `yt_${videoId}` : courseId && courseId !== 'VIDEO-SELECT' ? courseId : 'OF-ADMISSION';
-
     try {
-      const verified = await launchLiveRazorpayPayment({
-        amountInr: coursePricing.finalPriceInr,
-        courseId: targetCourseId,
-        courseTitle,
-        userId: recordUid,
-        customerName: fullName.trim(),
-        customerEmail: emailAddress.trim().toLowerCase(),
-        customerPhone: mobileNumber.trim(),
-        purpose: `Programme Enrollment: ${courseTitle}`,
-        description: `${courseTitle} (90% OpenFrame Grant)`,
-        notes: {
-          courseId: targetCourseId,
-          studentEmail: emailAddress.trim().toLowerCase().slice(0, 120),
-        },
-      });
+      const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
+      const regNo =
+        studentProfile?.registrationNumber ||
+        `OF-STU-${learnerUid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || Math.floor(100000 + Math.random() * 900000)}`;
 
-      await completeVerifiedRegistration({
-        orderId: verified.orderId,
-        paymentId: verified.paymentId,
-        verifiedAt: verified.verifiedAt,
-        amountInr: coursePricing.finalPriceInr,
-      });
+      const registrationPayload = {
+        fullName: cleanName,
+        mobileNumber: cleanMobile,
+        alternativeMobileNumber: cleanAltMobile || undefined,
+        whatsappNumber: cleanMobile,
+        emailAddress: cleanEmail,
+        dob: dob || '',
+        gender: gender || undefined,
+        country: 'India',
+        state: state.trim(),
+        district: (district || city).trim(),
+        city: city.trim(),
+        homeAddress: homeAddress.trim(),
+        houseNumber: houseNumber.trim() || undefined,
+        streetAddress: streetAddress.trim(),
+        pincode: cleanPin,
+        studentIdNumber: studentIdNumber.trim() || undefined,
+        registrationNumber: regNo,
+        schoolCollegeName: schoolCollegeName.trim() || 'OpenFrame Academy Learner',
+        currentClassQualification: currentQualification || 'Learner',
+        interestedCourse: courseTitle,
+        preferredLanguage,
+        parentName: parentName.trim() || undefined,
+        parentMobile: parentMobile.replace(/\D/g, '').slice(0, 10) || undefined,
+        isMinor,
+        guardianConsentAccepted: isMinor ? guardianConsentAccepted : undefined,
+        preferredLearningMode,
+        consentAccepted: true,
+      };
+
+      // 1. Save to Firestore student_registrations + local storage
+      storageService.saveStudentRegistration(registrationPayload);
+      await submitStudentRegistration({
+        ...registrationPayload,
+        registeredAt: new Date().toISOString(),
+        status: 'Enrolled',
+      }).catch(() => {});
+
+      // 2. Resolve or construct course object and unlock direct KYC enrollment
+      let targetCourse = courseId ? await marketplaceService.getCourseById(courseId).catch(() => null) : null;
+      if (!targetCourse) {
+        const safeId =
+          courseId ||
+          (videoId ? `yt-${videoId}` : `kyc-${courseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`);
+        targetCourse = {
+          id: safeId,
+          title: courseTitle,
+          category: courseCategory,
+          categories: [courseCategory],
+          categoryGroup: 'Technology',
+          subcategory: courseCategory,
+          level: 'Beginner',
+          duration: 'Self-Paced',
+          estimatedHours: 6,
+          pricingTier: 'Starter',
+          price: 0,
+          isFree: true,
+          status: 'Published',
+          courseType: videoId ? 'youtube_video' : 'structured_course',
+          contentType: 'Full course',
+          instructorName: 'OpenFrame Education Faculty',
+          youtubeVideoId: videoId || undefined,
+          youtubeUrl: videoId ? `https://www.youtube.com/watch?v=${videoId}` : undefined,
+          language: preferredLanguage,
+          rating: 4.8,
+          enrolledCount: 1,
+          certificateEligibility: true,
+          thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
+          imageUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
+          shortDesc: `Student KYC enrolled course: ${courseTitle}`,
+          description: `Structured learning workspace for ${courseTitle}. Contact Admin directly after completion for official certification.`,
+          learningObjectives: ['Complete guided modules', 'Pass verification quiz', 'Contact Admin for official certificate'],
+          targetAudience: 'Students and self-paced learners',
+          skillsAcquired: [courseCategory],
+          practicalProjects: [`Applied Project: ${courseTitle}`],
+          assessmentMethod: 'Modules + Verification Quiz + Admin Certification Review',
+          certificateNote: 'Contact OpenFrame Admin directly upon completion to obtain your official certificate.',
+          updatedAt: new Date().toISOString(),
+          modules: [
+            {
+              moduleNumber: 1,
+              title: courseTitle,
+              duration: '2 Hours',
+              lessons: ['Core Lecture & Concepts', 'Applied Practice', 'Verification Assessment'],
+              videoIds: videoId ? [videoId] : [],
+            },
+          ],
+        } as any;
+        try {
+          cacheYouTubeCourse(targetCourse as any);
+        } catch {
+          // non-blocking
+        }
+      }
+
+      if (targetCourse) {
+        const { enrollment } = await lmsService.enrollStudentInCourse(
+          targetCourse,
+          {
+            uid: learnerUid,
+            fullName: cleanName,
+            email: cleanEmail,
+            registrationNumber: regNo,
+            studentIdNumber: studentIdNumber.trim() || undefined,
+            dob: dob || undefined,
+            city: city.trim(),
+            district: (district || city).trim(),
+            institution: schoolCollegeName.trim() || undefined,
+            degreeOrClass: currentQualification,
+            parentName: parentName.trim() || undefined,
+            parentMobile: parentMobile.replace(/\D/g, '').slice(0, 10) || undefined,
+            consentAccepted: true,
+            addressDetails: {
+              homeAddress: homeAddress.trim(),
+              flatNumber: houseNumber.trim() || undefined,
+              streetAddress: streetAddress.trim(),
+              pincode: cleanPin,
+              mobileNumber: cleanMobile,
+              alternativeMobileNumber: cleanAltMobile || undefined,
+              state: state.trim(),
+            },
+          },
+          'Complimentary',
+          0
+        );
+        setResolvedRegId(enrollment.registrationNumber || regNo);
+        setUnlockedCourseId(targetCourse.id);
+      } else {
+        setResolvedRegId(regNo);
+      }
+
+      setIsSubmitted(true);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to complete Razorpay payment right now. Try the Hosted Razorpay Page option.');
+      setErrorMsg(err?.message || 'Unable to complete Student KYC registration. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleCreateHostedLink = async () => {
-    if (!validateRegistrationForm()) return;
-    setCreatingLink(true);
-    setErrorMsg('');
-    const recordUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-    const targetCourseId = videoId ? `yt_${videoId}` : courseId && courseId !== 'VIDEO-SELECT' ? courseId : 'OF-ADMISSION';
-    try {
-      const link = await createRazorpayPaymentLink({
-        amountInr: coursePricing.finalPriceInr,
-        courseId: targetCourseId,
-        courseTitle,
-        userId: recordUid,
-        customerName: fullName.trim(),
-        customerEmail: emailAddress.trim().toLowerCase(),
-        customerPhone: mobileNumber.trim(),
-        purpose: `Programme Enrollment: ${courseTitle}`,
-        description: `${courseTitle} (90% OpenFrame Grant)`,
-      });
-      setHostedLink(link);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to generate Razorpay Hosted Payment Page.');
-    } finally {
-      setCreatingLink(false);
-    }
-  };
-
-  const handleVerifyHostedLink = async () => {
-    if (!hostedLink) return;
-    setCheckingLink(true);
-    setErrorMsg('');
-    try {
-      const status = await checkRazorpayPaymentLinkStatus(hostedLink.paymentLinkId);
-      if (status.paid) {
-        await completeVerifiedRegistration({
-          orderId: status.orderId || hostedLink.paymentLinkId,
-          paymentId: status.paymentId || `pay_${hostedLink.paymentLinkId.replace(/^plink_/, '')}`,
-          verifiedAt: status.verifiedAt || new Date().toISOString(),
-          amountInr: status.amountPaidInr || hostedLink.amountInr || coursePricing.finalPriceInr,
-        });
-      } else {
-        setErrorMsg(`Payment status is "${status.status}". Please finish payment on Razorpay and verify again.`);
-      }
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to check payment link status.');
-    } finally {
-      setCheckingLink(false);
-    }
-  };
-
-  const handleResetAndClose = () => {
-    setSubmissionSuccess(false);
-    setErrorMsg('');
-    setFullName('');
-    setMobileNumber('');
-    setEmailAddress('');
-    setCity('');
-    setNotes('');
-    onClose();
-  };
+  const fullAddressSummary = [houseNumber, homeAddress, streetAddress, city, state, pincode]
+    .map((s) => (s || '').trim())
+    .filter(Boolean)
+    .join(', ');
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
       <div
-        className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]"
+        className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden my-4"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 px-6 py-5 text-white flex items-center justify-between shrink-0 border-b border-blue-900/50">
-          <div className="flex items-center space-x-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-500 flex items-center justify-center shadow-md">
-              <GraduationCap className="w-5 h-5 text-white" />
+        <div className="px-6 py-5 bg-[#123D32] text-white flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
+              <GraduationCap className="w-4 h-4" />
+              <span>OpenFrame Student KYC Registration &amp; Enrollment</span>
             </div>
-            <div>
-              <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-300 font-semibold">
-                90% OpenFrame Grant · Verified Razorpay Checkout
-              </div>
-              <h2 className="text-lg font-bold tracking-tight text-white leading-tight">
-                Student Programme Enrollment
-              </h2>
-            </div>
+            <h2 className="text-lg sm:text-xl font-bold mt-1 text-white truncate">
+              {courseTitle}
+            </h2>
+            <p className="text-xs text-emerald-100/90 mt-1">
+              Complete your Student KYC details (Name, ID, Mobile, Address &amp; State) to unlock the course directly. Contact the Admin directly when you are ready for your certificate.
+            </p>
           </div>
-
           <button
-            onClick={handleResetAndClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            aria-label="Close"
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer shrink-0"
+            aria-label="Close registration modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Selected Course Banner */}
-        <div className="bg-blue-50/90 border-b border-blue-100 px-6 py-2.5 flex items-center justify-between text-xs text-blue-900 shrink-0">
-          <div className="flex items-center space-x-2 truncate">
-            <span className="font-semibold text-blue-800">Selected Programme:</span>
-            <span className="font-bold text-slate-900 truncate">{courseTitle}</span>
-            {courseId && (
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-100 text-blue-800 border border-blue-200 shrink-0">
-                {courseId}
-              </span>
-            )}
-          </div>
-          <span className="hidden sm:inline text-[11px] text-emerald-800 font-bold shrink-0 ml-2 tabular-nums">
-            <span className="line-through text-slate-400 mr-1.5">{formatInr(coursePricing.marketBenchmarkPriceInr)}</span>
-            {formatInr(coursePricing.finalPriceInr)} · 90% Off
-          </span>
-        </div>
+        <div className="p-6 max-h-[78vh] overflow-y-auto">
+          {isSubmitted ? (
+            <div className="space-y-5">
+              <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-base font-bold text-emerald-950">
+                      Student KYC Registration Confirmed!
+                    </h3>
+                    <p className="text-xs text-emerald-800 leading-relaxed">
+                      Your Student ID and residential KYC details have been saved to our database and your course access is active.
+                    </p>
+                  </div>
+                </div>
 
-        {/* Modal Body */}
-        <div className="p-6 overflow-y-auto space-y-5 text-slate-700">
-          {submissionSuccess ? (
-            <div className="py-6 text-center space-y-4">
-              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center shadow-inner">
-                <CheckCircle2 className="w-10 h-10" />
+                <div className="bg-white rounded-xl border border-emerald-200/80 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Student Registration ID
+                    </span>
+                    <span className="font-mono font-bold text-[#123D32]">{resolvedRegId}</span>
+                  </div>
+                  {studentIdNumber.trim() && (
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                        Institution / Roll ID
+                      </span>
+                      <span className="font-mono font-bold text-slate-800">{studentIdNumber.trim()}</span>
+                    </div>
+                  )}
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Student Name
+                    </span>
+                    <span className="font-semibold text-slate-900">{fullName}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Mobile Number
+                    </span>
+                    <span className="font-semibold text-slate-900 tabular-nums">{mobileNumber}</span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Address &amp; State
+                    </span>
+                    <span className="text-slate-700">{fullAddressSummary}</span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  {unlockedCourseId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate(`/learn/${encodeURIComponent(unlockedCourseId)}?autoplay=1`);
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <BookOpen className="w-4 h-4" />
+                      <span>Start Learning Now</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      navigate('/student/dashboard');
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-semibold cursor-pointer"
+                  >
+                    Open Student Dashboard
+                  </button>
+                </div>
               </div>
 
-              <div>
-                <h3 className="text-xl font-bold text-slate-900">Payment Verified &amp; Enrollment Confirmed!</h3>
-                <p className="text-xs text-slate-600 mt-1 max-w-md mx-auto">
-                  Thank you, <strong className="text-slate-800">{fullName}</strong>. Your Razorpay payment of <strong>{formatInr(coursePricing.finalPriceInr)}</strong>{verifiedPaymentId ? ` (Ref: ${verifiedPaymentId})` : ''} for <strong className="text-blue-700">{courseTitle}</strong> is confirmed and your workspace is unlocked.
-                </p>
-              </div>
-
-              {/* Reference Card */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 max-w-md mx-auto text-left space-y-2 text-xs">
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200">
-                  <span className="text-slate-500 font-medium">Enrollment Reference ID:</span>
-                  <span className="font-mono font-bold text-blue-700 text-sm">{applicationId}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-500">Enrolled Programme:</span>
-                  <span className="font-semibold text-slate-800 text-right truncate max-w-[220px]">{courseTitle}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-500">Certification Process:</span>
-                  <span className="font-bold text-emerald-700">Admin Course Approval</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-500">Registered Contact:</span>
-                  <span className="font-medium text-slate-700 tabular-nums">{mobileNumber} / {alternativeMobileNumber}</span>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-left max-w-md mx-auto text-xs text-emerald-950 space-y-1">
-                <div className="flex items-center space-x-1.5 font-bold">
-                  <Sparkles className="w-4 h-4 text-emerald-600" />
-                  <span>Learning Workspace Unlocked</span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-emerald-900">
-                  Click &ldquo;Start Learning Now&rdquo; to access your structured modules, watch curated lectures, pass the verification test (&ge;70%), and submit your completed course for Admin Certification Approval.
-                </p>
-              </div>
-
-              <div className="pt-2 flex flex-wrap justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleResetAndClose();
-                    navigate(targetLearnPath);
-                  }}
-                  className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <span>Start Learning Now</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetAndClose}
-                  className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs transition-colors cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
+              <AdminCertificateContactCard
+                context={{
+                  studentName: fullName,
+                  studentEmail: emailAddress,
+                  registrationNumber: resolvedRegId,
+                  studentIdNumber: studentIdNumber.trim() || undefined,
+                  mobileNumber,
+                  address: fullAddressSummary,
+                  state,
+                  pincode,
+                  courseTitle,
+                  courseId: unlockedCourseId || courseId,
+                }}
+              />
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Direct Access & Admin Certification Notice */}
-              <div className="p-3.5 rounded-xl bg-gradient-to-r from-emerald-50 to-cyan-50 border border-emerald-200 text-xs text-emerald-950 flex items-start space-x-3">
-                <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                <div className="text-[11px] leading-relaxed">
-                  <strong className="text-emerald-950">Instant Course Enrollment · Admin-Approved Certification:</strong> Register once to unlock your full curriculum and verification quiz immediately. Upon course completion, submit your record for Admin Approval to receive your official QR-verified certificate.
-                </div>
-              </div>
-
+            <form onSubmit={handleSubmit} className="space-y-5 text-xs">
               {errorMsg && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-start gap-2">
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{errorMsg}</span>
                 </div>
               )}
 
-              {/* Row 1: Full Name & Mobile */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center space-x-1">
-                    <User className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Student Full Name *</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Rahul Sharma"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-xs text-slate-800"
-                  />
+              {/* Section 1: Identity */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+                  <User className="w-3.5 h-3.5 text-[#123D32]" />
+                  <span>1. Student Identity &amp; Contact</span>
                 </div>
 
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center space-x-1">
-                    <Phone className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Mobile Number *</span>
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    maxLength={10}
-                    placeholder="e.g. 9876543210"
-                    value={mobileNumber}
-                    onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-xs text-slate-800"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Full legal name"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Mail className="w-3 h-3 text-slate-400" />
+                      <span>Email Address *</span>
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={emailAddress}
+                      onChange={(e) => setEmailAddress(e.target.value)}
+                      placeholder="student@example.com"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Phone className="w-3 h-3 text-slate-400" />
+                      <span>Mobile Number (10 Digits) *</span>
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={mobileNumber}
+                      onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      placeholder="10-digit primary mobile"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Alternative Mobile (Optional)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={alternativeMobileNumber}
+                      onChange={(e) =>
+                        setAlternativeMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))
+                      }
+                      placeholder="10-digit alternate mobile"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <IdCard className="w-3 h-3 text-slate-400" />
+                      <span>Student / Roll / College ID (Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={studentIdNumber}
+                      onChange={(e) => setStudentIdNumber(e.target.value)}
+                      placeholder="USN / Roll No. / Institution ID"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Calendar className="w-3 h-3 text-slate-400" />
+                      <span>Date of Birth</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={dob}
+                      onChange={(e) => setDob(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Row 2: Email & City */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center space-x-1">
-                    <Mail className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Email Address *</span>
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="e.g. student@example.com"
-                    value={emailAddress}
-                    onChange={(e) => setEmailAddress(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-xs text-slate-800"
-                  />
+              {/* Section 2: Address & State */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
+                  <span>2. Residential Address &amp; State (KYC Database Record)</span>
                 </div>
 
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center space-x-1">
-                    <MapPin className="w-3.5 h-3.5 text-blue-600" />
-                    <span>City / Village *</span>
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Bengaluru, Cuttack, Pune"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-xs text-slate-800"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Home / Building Address *</label>
+                    <input
+                      type="text"
+                      required
+                      value={homeAddress}
+                      onChange={(e) => setHomeAddress(e.target.value)}
+                      placeholder="House / Building Name"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Flat / Door Number</label>
+                    <input
+                      type="text"
+                      value={houseNumber}
+                      onChange={(e) => setHouseNumber(e.target.value)}
+                      placeholder="e.g., Flat 204 / Door No. 12"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">Street / Area / Locality *</label>
+                    <input
+                      type="text"
+                      required
+                      value={streetAddress}
+                      onChange={(e) => setStreetAddress(e.target.value)}
+                      placeholder="Street / Main Road / Landmark"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">City / Town *</label>
+                    <input
+                      type="text"
+                      required
+                      value={city}
+                      onChange={(e) => setCity(e.target.value)}
+                      placeholder="e.g., Bengaluru"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">District</label>
+                    <input
+                      type="text"
+                      value={district}
+                      onChange={(e) => setDistrict(e.target.value)}
+                      placeholder="District"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">State / Union Territory *</label>
+                    <select
+                      required
+                      value={state}
+                      onChange={(e) => setState(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    >
+                      <option value="">Select Indian State / UT</option>
+                      {ALL_INDIAN_STATES_AND_UTS.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Pin Code (6 Digits) *</label>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={pincode}
+                      onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="e.g., 560001"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Row 2b: Mandatory Certificate Issuance Address Details */}
-              <div className="space-y-1 text-left">
-                <label className="text-xs font-semibold text-slate-700">Home Address (Building / House Name) *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Sri Lakshmi Residency, Ground Floor"
-                  value={homeAddress}
-                  onChange={(e) => setHomeAddress(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Flat Number *</label>
+              {/* Section 3: Academic & Preferences */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">School / College / Company</label>
                   <input
                     type="text"
-                    required
-                    placeholder="e.g. Flat 204 / #42"
-                    value={houseNumber}
-                    onChange={(e) => setHouseNumber(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800"
+                    value={schoolCollegeName}
+                    onChange={(e) => setSchoolCollegeName(e.target.value)}
+                    placeholder="Institution name"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   />
                 </div>
-                <div className="space-y-1 text-left sm:col-span-2">
-                  <label className="text-xs font-semibold text-slate-700">Street Address *</label>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Current Qualification / Class</label>
                   <input
                     type="text"
-                    required
-                    placeholder="e.g. 100 Feet Road, Indiranagar"
-                    value={streetAddress}
-                    onChange={(e) => setStreetAddress(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800"
+                    value={currentQualification}
+                    onChange={(e) => setCurrentQualification(e.target.value)}
+                    placeholder="e.g., B.Tech, Class 12, Graduate"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   />
                 </div>
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Pin Code *</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={6}
-                    placeholder="560001"
-                    value={pincode}
-                    onChange={(e) => setPincode(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800 tabular-nums"
-                  />
-                </div>
-              </div>
-
-              {/* Row 2c: Alternative Mobile, DOB, District, Language */}
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Alternative Mobile *</label>
-                  <input
-                    type="tel"
-                    required
-                    maxLength={10}
-                    placeholder="Alternate 10-digit"
-                    value={alternativeMobileNumber}
-                    onChange={(e) => setAlternativeMobileNumber(e.target.value.replace(/\D/g, ''))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800 tabular-nums"
-                  />
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
-                    <Calendar className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Date of Birth</span>
-                  </label>
-                  <input
-                    type="date"
-                    value={dob}
-                    onChange={(e) => setDob(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800"
-                  />
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">District</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Bengaluru Urban"
-                    value={district}
-                    onChange={(e) => setDistrict(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs text-slate-800"
-                  />
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
-                    <Globe className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Language</span>
-                  </label>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Preferred Language</label>
                   <select
                     value={preferredLanguage}
                     onChange={(e) => setPreferredLanguage(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-800"
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   >
-                    {SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES.filter((l) => l.code !== 'auto').map((l) => (
-                      <option key={l.code} value={l.label}>
-                        {l.label}
+                    {SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES.map((lang) => (
+                      <option key={lang.code} value={lang.label}>
+                        {lang.label}
                       </option>
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Preferred Learning Mode</label>
+                  <select
+                    value={preferredLearningMode}
+                    onChange={(e) =>
+                      setPreferredLearningMode(
+                        e.target.value as 'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'
+                      )
+                    }
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                  >
+                    <option value="Hybrid / Practical Labs">Hybrid / Practical Labs</option>
+                    <option value="Recorded Lessons">Recorded Lessons (Self-Paced)</option>
+                    <option value="Online Live Classes">Online Live Classes</option>
+                  </select>
+                </div>
               </div>
 
-              {/* Minor Guardian Block */}
+              {/* Minor Guardian Details */}
               {isMinor && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-left">
-                  <div className="text-xs font-bold text-amber-900">
-                    Minor Learner (&lt;18) — Mandatory Parent / Guardian Consent (DPDP Act 2023)
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
+                  <div className="font-bold text-amber-900">
+                    Parent / Guardian Consent (Required for Students Under 18)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
                       type="text"
                       required
-                      placeholder="Parent / Guardian Full Name *"
                       value={parentName}
                       onChange={(e) => setParentName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
+                      placeholder="Guardian Full Name *"
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900"
                     />
                     <input
                       type="tel"
                       required
+                      inputMode="numeric"
                       maxLength={10}
-                      placeholder="Parent / Guardian Mobile *"
                       value={parentMobile}
-                      onChange={(e) => setParentMobile(e.target.value.replace(/\D/g, ''))}
-                      className="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-xs"
+                      onChange={(e) => setParentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      placeholder="Guardian 10-Digit Mobile *"
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900 tabular-nums"
                     />
                   </div>
-                  <label className="flex items-start gap-2 text-[11px] text-amber-950 cursor-pointer">
+                  <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={guardianConsentAccepted}
                       onChange={(e) => setGuardianConsentAccepted(e.target.checked)}
-                      className="mt-0.5 accent-amber-600"
+                      className="mt-0.5 rounded border-amber-400 text-[#123D32]"
                     />
-                    <span>I confirm guardian consent for this minor student to learn on OpenFrame Education. *</span>
+                    <span className="text-[11px] text-amber-900">
+                      I am the parent / legal guardian and approve this minor learner&apos;s KYC enrollment.
+                    </span>
                   </label>
                 </div>
               )}
 
-              {/* Row 3: Qualification & College/School */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">
-                    Current Qualification / Background
-                  </label>
-                  <select
-                    value={currentQualification}
-                    onChange={(e) => setCurrentQualification(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-800"
-                  >
-                    <option value="School Student (Class 6-12)">School Student (Class 6-12)</option>
-                    <option value="College / Engineering Student">College / Engineering Student (B.Tech, BCA, MCA, BSc)</option>
-                    <option value="Recent Graduate">Recent Graduate</option>
-                    <option value="Working IT Professional">Working IT Professional</option>
-                    <option value="Career Transition / Non-IT">Career Transition / Non-IT Professional</option>
-                    <option value="Entrepreneur / Self-Employed">Entrepreneur / Self-Employed</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">
-                    School / College / Organization (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Optional — open to independent learners"
-                    value={schoolCollegeName}
-                    onChange={(e) => setSchoolCollegeName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-800"
-                  />
-                </div>
-              </div>
-
-              {/* Row 4: Gender, State & Delivery Format */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Gender (Optional)</label>
-                  <select
-                    value={gender}
-                    onChange={(e) => setGender(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800"
-                  >
-                    <option value="">Prefer not to say</option>
-                    <option value="Female">Female</option>
-                    <option value="Male">Male</option>
-                    <option value="Non-Binary / Other">Non-Binary / Other</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">State / UT *</label>
-                  <select
-                    required
-                    value={state}
-                    onChange={(e) => setState(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800"
-                  >
-                    {ALL_INDIAN_STATES_AND_UTS.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1 text-left">
-                  <label className="text-xs font-semibold text-slate-700">Learning Mode</label>
-                  <select
-                    value={preferredLearningMode}
-                    onChange={(e) => setPreferredLearningMode(e.target.value as any)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-800"
-                  >
-                    <option value="Hybrid / Practical Labs">Hybrid (AI + Practical Labs)</option>
-                    <option value="Online Live Classes">Live Online Mentorship</option>
-                    <option value="Recorded Lessons">Self-Paced YouTube + Quinn AI</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Learning Goals */}
-              <div className="space-y-1 text-left">
-                <label className="text-xs font-semibold text-slate-700 flex items-center space-x-1">
-                  <HelpCircle className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Learning Goals / Topics of Interest (Optional)</span>
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="e.g. Build practical projects, pass final assessment, and earn an admin-approved certificate."
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 text-xs text-slate-800 resize-none"
-                />
-              </div>
-
-              {/* Optional GPS Opt-in */}
-              <label className="flex items-start space-x-2 text-[11px] text-slate-600 cursor-pointer text-left">
-                <input
-                  type="checkbox"
-                  checked={gpsConsentAccepted}
-                  onChange={(e) => handleToggleGps(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                />
-                <span>
-                  Opt-In: Share approximate GPS coordinates for regional learning hub matching (Optional
-                  {gpsCoordinates ? ` · ${gpsCoordinates.lat}, ${gpsCoordinates.lng}` : ''}).
-                </span>
-              </label>
-
-              {/* DPDP Notice + Consent checkbox */}
-              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-600 text-left">
-                <strong>DPDP Act 2023 Notice:</strong> OpenFrame does not collect Aadhaar or government ID documents. Data is used strictly for educational enrollment and Admin-approved certificate verification.
-              </div>
-              <label className="flex items-start space-x-2 text-[11px] text-slate-600 cursor-pointer text-left">
+              {/* Consent */}
+              <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={consentAccepted}
                   onChange={(e) => setConsentAccepted(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  className="mt-0.5 rounded border-slate-300 text-[#123D32]"
                 />
-                <span>
-                  I accept the DPDP Act 2023 privacy terms and agree to complete secure Razorpay checkout ({formatInr(coursePricing.finalPriceInr)}) for immediate course access with Admin-approved certification upon completion.
+                <span className="text-[11px] text-slate-700 leading-relaxed">
+                  I agree to store my Student KYC details in the OpenFrame database for course access and Admin certification verification under the DPDP Act 2023. I understand I can contact the Admin directly after completing the course to obtain my certificate.
                 </span>
               </label>
 
-              {hostedLink && (
-                <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-left space-y-2.5">
-                  <div className="text-xs font-bold text-blue-950">
-                    Razorpay Hosted Payment Page Ready ({formatInr(hostedLink.amountInr)})
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={hostedLink.shortUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-bold"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Razorpay Page</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={handleVerifyHostedLink}
-                      disabled={checkingLink}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white border border-blue-300 text-blue-900 text-xs font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLink ? 'animate-spin' : ''}`} />
-                      <span>{checkingLink ? 'Verifying...' : "I've Paid — Verify Now"}</span>
-                    </button>
-                  </div>
+              {/* Submit */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <ShieldCheck className="w-4 h-4 text-[#123D32] shrink-0" />
+                  <span>Direct KYC Access · Contact Admin for Certificate</span>
                 </div>
-              )}
-
-              <div className="pt-2 flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={handleResetAndClose}
-                  className="px-4 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 text-xs font-semibold transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCreateHostedLink}
-                  disabled={creatingLink || isSubmitting || !consentAccepted || !razorpayConfig?.configured}
-                  className="px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-bold text-xs shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>{creatingLink ? 'Creating Link...' : `Pay ${formatInr(coursePricing.finalPriceInr)} on Razorpay Page`}</span>
-                </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || creatingLink || !consentAccepted || !razorpayConfig?.configured}
-                  className="px-5 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs shadow-md transition-all flex items-center space-x-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap"
+                  disabled={isSubmitting}
+                  className="px-6 py-3 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
-                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>Opening Razorpay...</span>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Submitting Student KYC...</span>
                     </>
                   ) : (
                     <>
-                      <CreditCard className="w-3.5 h-3.5" />
-                      <span>Pay {formatInr(coursePricing.finalPriceInr)} via Razorpay</span>
+                      <span>Complete KYC &amp; Unlock Course</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
                     </>
                   )}
                 </button>

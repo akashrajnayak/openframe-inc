@@ -622,14 +622,26 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Learner Identity
+                    Student KYC Identity
                   </div>
                   <div className="font-bold text-slate-900">{selectedItem.studentName}</div>
                   <div className="text-slate-600 font-mono text-[11px]">
                     {selectedItem.studentEmail || 'No email recorded'}
                   </div>
                   {selectedItem.registrationNumber && (
-                    <div className="text-slate-500 text-[11px]">Reg No: {selectedItem.registrationNumber}</div>
+                    <div className="text-slate-600 text-[11px]">
+                      Reg ID: <span className="font-mono font-semibold">{selectedItem.registrationNumber}</span>
+                    </div>
+                  )}
+                  {selectedItem.enrollment?.studentIdNumber && (
+                    <div className="text-slate-600 text-[11px]">
+                      Institution ID: <span className="font-mono font-semibold">{selectedItem.enrollment.studentIdNumber}</span>
+                    </div>
+                  )}
+                  {selectedItem.enrollment?.state && (
+                    <div className="text-slate-600 text-[11px]">
+                      State: <span className="font-semibold">{selectedItem.enrollment.state}</span>
+                    </div>
                   )}
                 </div>
 
@@ -660,30 +672,43 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                 </div>
               </div>
 
-              {/* Dispatch Address Record */}
-              <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-1">
+              {/* Dispatch Address & KYC Record */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-1.5">
                 <div className="flex items-center gap-1.5 font-bold text-slate-800">
                   <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
-                  <span>Certificate Dispatch &amp; Contact Verification</span>
+                  <span>Student KYC Address &amp; Contact Record</span>
                 </div>
-                {selectedItem.addressSummary ? (
-                  <p className="text-slate-600 leading-relaxed">{selectedItem.addressSummary}</p>
+                {selectedItem.addressSummary || selectedItem.enrollment?.address ? (
+                  <p className="text-slate-700 leading-relaxed">
+                    {selectedItem.addressSummary || selectedItem.enrollment?.address}
+                  </p>
                 ) : (
                   <p className="text-slate-500">
-                    No residential dispatch address recorded yet. You can still approve digital certification directly.
+                    No residential KYC address recorded yet. You can still approve digital certification directly.
                   </p>
                 )}
                 {(selectedItem.certificate?.mobileNumber || selectedItem.enrollment?.mobileNumber) && (
-                  <p className="text-[11px] text-slate-500 tabular-nums">
-                    Mobile: {selectedItem.certificate?.mobileNumber || selectedItem.enrollment?.mobileNumber}
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 tabular-nums pt-0.5">
+                    <span>
+                      Mobile:{' '}
+                      <a
+                        href={`tel:${selectedItem.certificate?.mobileNumber || selectedItem.enrollment?.mobileNumber}`}
+                        className="font-bold text-[#123D32] hover:underline"
+                      >
+                        {selectedItem.certificate?.mobileNumber || selectedItem.enrollment?.mobileNumber}
+                      </a>
+                    </span>
                     {(selectedItem.certificate?.alternativeMobileNumber ||
-                      selectedItem.enrollment?.alternativeMobileNumber)
-                      ? ` · Alt: ${
-                          selectedItem.certificate?.alternativeMobileNumber ||
-                          selectedItem.enrollment?.alternativeMobileNumber
-                        }`
-                      : ''}
-                  </p>
+                      selectedItem.enrollment?.alternativeMobileNumber) && (
+                      <span>
+                        · Alt:{' '}
+                        <strong>
+                          {selectedItem.certificate?.alternativeMobileNumber ||
+                            selectedItem.enrollment?.alternativeMobileNumber}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 

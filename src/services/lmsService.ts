@@ -121,6 +121,16 @@ export class LmsService {
       fullName: string;
       email: string;
       registrationNumber?: string;
+      studentIdNumber?: string;
+      dob?: string;
+      city?: string;
+      district?: string;
+      institution?: string;
+      educationLevel?: string;
+      degreeOrClass?: string;
+      parentName?: string;
+      parentMobile?: string;
+      consentAccepted?: boolean;
       addressDetails?: Partial<CertificateAddressDetails>;
     },
     paymentStatusOverride?: CourseEnrollment['paymentStatus'],
@@ -143,19 +153,24 @@ export class LmsService {
       level: course.level,
       pricingTier: course.pricingTier,
     });
-    const resolvedFee =
-      feeAmountOverride !== undefined && Number(feeAmountOverride) > 0
-        ? Math.round(Number(feeAmountOverride))
-        : course.price > 0
-        ? Math.round(Number(course.price))
-        : priced.finalPriceInr;
+    const isDirectKycEnrollment =
+      !paymentMetadata?.razorpayPaymentId &&
+      (paymentStatusOverride === 'Complimentary' || !paymentStatusOverride);
+    const resolvedFee = isDirectKycEnrollment
+      ? 0
+      : feeAmountOverride !== undefined && Number(feeAmountOverride) >= 0
+      ? Math.round(Number(feeAmountOverride))
+      : course.price > 0
+      ? Math.round(Number(course.price))
+      : priced.finalPriceInr;
 
     const PAID_STATUSES = new Set<CourseEnrollment['paymentStatus']>(['Paid', 'Complimentary', 'Scholarship']);
     const isEntryVerifiedPaid = (e?: CourseEnrollment | null): boolean =>
       Boolean(
         e &&
           ((e.paymentStatus === 'Paid' && Boolean((e as any).razorpayPaymentId)) ||
-            e.paymentStatus === 'Scholarship')
+            e.paymentStatus === 'Scholarship' ||
+            e.paymentStatus === 'Complimentary')
       );
 
     // Local write-through cache helper so post-Razorpay course unlock is instant even if Firestore lags
@@ -213,6 +228,15 @@ export class LmsService {
         enrolledCourseIds: Array.from(existingCourses),
         updatedAt: now,
       };
+      if (student.studentIdNumber?.trim()) profileUpdate.studentIdNumber = student.studentIdNumber.trim();
+      if (student.dob?.trim()) profileUpdate.dob = student.dob.trim();
+      if (student.city?.trim()) profileUpdate.city = student.city.trim();
+      if (student.district?.trim()) profileUpdate.district = student.district.trim();
+      if (student.institution?.trim()) profileUpdate.institution = student.institution.trim();
+      if (student.educationLevel?.trim()) profileUpdate.educationLevel = student.educationLevel.trim();
+      if (student.degreeOrClass?.trim()) profileUpdate.degreeOrClass = student.degreeOrClass.trim();
+      if (student.parentName?.trim()) profileUpdate.parentName = student.parentName.trim();
+      if (student.parentMobile?.trim()) profileUpdate.parentMobile = student.parentMobile.trim();
       if (student.addressDetails) {
         const ad = student.addressDetails;
         if (ad.homeAddress) profileUpdate.homeAddress = ad.homeAddress.trim();
@@ -250,12 +274,17 @@ export class LmsService {
       if (isEntryVerifiedPaid(existingEnrollment)) {
         return existingEnrollment!.paymentStatus;
       }
-      return paymentStatusOverride || existingEnrollment?.paymentStatus || 'Pending';
+      return paymentStatusOverride || existingEnrollment?.paymentStatus || 'Complimentary';
     })();
 
     const hasVerifiedRzp = Boolean(paymentMetadata?.razorpayPaymentId || (existingEnrollment as any)?.razorpayPaymentId);
 
     const ad = student.addressDetails || {};
+    const combinedAddress = [ad.flatNumber, ad.homeAddress, ad.streetAddress, student.city, ad.state, ad.pincode]
+      .map((s) => (s || '').trim())
+      .filter(Boolean)
+      .join(', ');
+
     const enrollment: CourseEnrollment = {
       ...(existingEnrollment || {}),
       id: enrollmentId,
@@ -265,14 +294,26 @@ export class LmsService {
       studentPhone: ad.mobileNumber || existingEnrollment?.studentPhone || undefined,
       mobileNumber: ad.mobileNumber || existingEnrollment?.mobileNumber || undefined,
       alternativeMobileNumber: ad.alternativeMobileNumber || existingEnrollment?.alternativeMobileNumber || undefined,
+      dob: student.dob || existingEnrollment?.dob || undefined,
+      city: student.city || existingEnrollment?.city || undefined,
+      district: student.district || existingEnrollment?.district || undefined,
+      institution: student.institution || existingEnrollment?.institution || undefined,
+      educationLevel: student.educationLevel || existingEnrollment?.educationLevel || undefined,
+      degreeOrClass: student.degreeOrClass || existingEnrollment?.degreeOrClass || undefined,
+      parentName: student.parentName || existingEnrollment?.parentName || undefined,
+      parentMobile: student.parentMobile || existingEnrollment?.parentMobile || undefined,
+      consentAccepted: student.consentAccepted ?? existingEnrollment?.consentAccepted ?? true,
       homeAddress: ad.homeAddress || existingEnrollment?.homeAddress || undefined,
       flatNumber: ad.flatNumber || existingEnrollment?.flatNumber || undefined,
       streetAddress: ad.streetAddress || existingEnrollment?.streetAddress || undefined,
+      address: combinedAddress || existingEnrollment?.address || undefined,
       pincode: ad.pincode || existingEnrollment?.pincode || undefined,
       state: ad.state || existingEnrollment?.state || undefined,
       registrationNumber: regNo,
+      studentIdNumber: student.studentIdNumber?.trim() || existingEnrollment?.studentIdNumber || undefined,
       courseId: course.id,
       courseTitle: course.title,
+      courseCategory: course.category || existingEnrollment?.courseCategory || undefined,
       teacherId: assignedTeacherId || existingEnrollment?.teacherId || undefined,
       teacherName: assignedTeacherName || existingEnrollment?.teacherName || undefined,
       status: effectivePaymentStatus === 'Paid' ? 'Payment Completed' : 'Active',
@@ -300,7 +341,8 @@ export class LmsService {
       const shouldWriteDoc =
         !existingEnrollment ||
         (paymentStatusOverride && PAID_STATUSES.has(paymentStatusOverride)) ||
-        Boolean(paymentMetadata?.razorpayPaymentId);
+        Boolean(paymentMetadata?.razorpayPaymentId) ||
+        Boolean(ad.homeAddress || ad.mobileNumber || ad.state);
 
       if (shouldWriteDoc && !student.uid.startsWith('local_learner_')) {
         try {
@@ -325,15 +367,50 @@ export class LmsService {
             recipientEmail: student.email,
             recipientRole: 'STUDENT',
             type: 'new_lesson',
-            title: PAID_STATUSES.has(effectivePaymentStatus)
-              ? `Payment Verified (₹${resolvedFee}) & Enrolled: ${course.title}`
-              : `Enrolled in ${course.title}`,
-            message: 'Your payment is confirmed. Open Learning Workspace, modules, quiz, projects, and certificate track are unlocked.',
+            title: `KYC Enrolled & Unlocked: ${course.title}`,
+            message: 'Your Student KYC enrollment is active. Course lessons, modules, and quizzes are unlocked. Contact Admin directly once you complete the course to receive your official certificate.',
             actionUrl: `/learn/${encodeURIComponent(course.id)}`,
             createdAt: now,
             read: false,
           }).catch(() => {});
         }
+      }
+
+      // Also record a student_registrations KYC entry so Admin receives every enrolled student's full KYC details (even guest/standalone learners)
+      if (student.fullName && student.email) {
+        const kycRegId = sanitizeId(`kyc_${enrollmentId}_${Date.now().toString(36)}`);
+        await setDoc(
+          doc(db, 'student_registrations', kycRegId),
+          stripUndefinedDeep({
+            id: kycRegId,
+            fullName: student.fullName.trim(),
+            mobileNumber: (ad.mobileNumber || '').trim(),
+            alternativeMobileNumber: (ad.alternativeMobileNumber || '').trim() || undefined,
+            emailAddress: student.email.trim(),
+            dob: (student.dob || '').trim(),
+            country: 'India',
+            state: (ad.state || '').trim(),
+            district: (student.district || student.city || '').trim(),
+            city: (student.city || '').trim(),
+            homeAddress: (ad.homeAddress || '').trim() || undefined,
+            houseNumber: (ad.flatNumber || '').trim() || undefined,
+            streetAddress: (ad.streetAddress || '').trim() || undefined,
+            pincode: (ad.pincode || '').trim() || undefined,
+            studentIdNumber: student.studentIdNumber?.trim() || undefined,
+            registrationNumber: regNo,
+            schoolCollegeName: (student.institution || 'OpenFrame Academy Learner').trim(),
+            currentClassQualification: (student.degreeOrClass || student.educationLevel || 'Learner').trim(),
+            interestedCourse: course.title,
+            parentName: student.parentName?.trim() || undefined,
+            parentMobile: student.parentMobile?.trim() || undefined,
+            preferredLearningMode: 'Hybrid / Practical Labs',
+            consentAccepted: true,
+            registeredAt: now,
+            status: 'Enrolled',
+          })
+        ).catch(() => {
+          // Non-blocking if offline
+        });
       }
     } catch (err) {
       console.warn('Enrollment saved locally in browser storage; remote sync skipped:', err);
@@ -3519,6 +3596,13 @@ export class LmsService {
       studentName: string;
       studentEmail: string;
       registrationNumber?: string;
+      studentIdNumber?: string;
+      mobileNumber?: string;
+      alternativeMobileNumber?: string;
+      addressSummary?: string;
+      state?: string;
+      pincode?: string;
+      institution?: string;
       courseTitles: Set<string>;
       latestCourseId?: string;
       latestCourseTitle?: string;
@@ -3531,6 +3615,50 @@ export class LmsService {
       iqScores: number[];
       certificateStatus: AdminStudentRecord['certificateStatus'];
       lastActivityAt: string;
+    };
+
+    const mergeKycDetails = (
+      b: MutableBucket,
+      kyc: {
+        studentIdNumber?: string;
+        mobileNumber?: string;
+        alternativeMobileNumber?: string;
+        flatNumber?: string;
+        houseNumber?: string;
+        homeAddress?: string;
+        streetAddress?: string;
+        city?: string;
+        district?: string;
+        state?: string;
+        pincode?: string;
+        address?: string;
+        institution?: string;
+      }
+    ) => {
+      if (kyc.studentIdNumber && !b.studentIdNumber) b.studentIdNumber = kyc.studentIdNumber.trim();
+      if (kyc.mobileNumber && !b.mobileNumber) b.mobileNumber = kyc.mobileNumber.trim();
+      if (kyc.alternativeMobileNumber && !b.alternativeMobileNumber) {
+        b.alternativeMobileNumber = kyc.alternativeMobileNumber.trim();
+      }
+      if (kyc.state && !b.state) b.state = kyc.state.trim();
+      if (kyc.pincode && !b.pincode) b.pincode = kyc.pincode.trim();
+      if (kyc.institution && !b.institution) b.institution = kyc.institution.trim();
+      if (!b.addressSummary) {
+        const composed =
+          kyc.address?.trim() ||
+          [
+            kyc.flatNumber || kyc.houseNumber,
+            kyc.homeAddress,
+            kyc.streetAddress,
+            kyc.city || kyc.district,
+            kyc.state,
+            kyc.pincode,
+          ]
+            .map((part) => (part || '').trim())
+            .filter(Boolean)
+            .join(', ');
+        if (composed) b.addressSummary = composed;
+      }
     };
 
     const buckets = new Map<string, MutableBucket>();
@@ -3595,6 +3723,20 @@ export class LmsService {
 
     profiles.forEach((p) => {
       const b = ensureBucket(p.uid || p.id, p.fullName, p.email, p.registrationNumber);
+      mergeKycDetails(b, {
+        studentIdNumber: p.studentIdNumber,
+        mobileNumber: p.mobileNumber,
+        alternativeMobileNumber: p.alternativeMobileNumber,
+        flatNumber: p.flatNumber,
+        houseNumber: p.houseNumber,
+        homeAddress: p.homeAddress,
+        streetAddress: p.streetAddress,
+        city: p.city,
+        district: p.district,
+        state: p.state,
+        pincode: p.pincode,
+        institution: p.institution,
+      });
       bumpActivity(b, p.updatedAt || p.createdAt);
     });
 
@@ -3602,8 +3744,22 @@ export class LmsService {
       const b = ensureBucket(
         r.emailAddress ? emailToKey.get(r.emailAddress.toLowerCase()) || `reg_${r.id}` : `reg_${r.id}`,
         r.fullName,
-        r.emailAddress
+        r.emailAddress,
+        r.registrationNumber
       );
+      mergeKycDetails(b, {
+        studentIdNumber: r.studentIdNumber,
+        mobileNumber: r.mobileNumber,
+        alternativeMobileNumber: r.alternativeMobileNumber,
+        houseNumber: r.houseNumber,
+        homeAddress: r.homeAddress,
+        streetAddress: r.streetAddress,
+        city: r.city,
+        district: r.district,
+        state: r.state,
+        pincode: r.pincode,
+        institution: r.schoolCollegeName,
+      });
       if (r.interestedCourse) {
         b.courseTitles.add(r.interestedCourse);
         if (!b.latestCourseTitle) b.latestCourseTitle = r.interestedCourse;
@@ -3613,6 +3769,20 @@ export class LmsService {
 
     enrollments.forEach((en) => {
       const b = ensureBucket(en.studentId, en.studentName, en.studentEmail, en.registrationNumber);
+      mergeKycDetails(b, {
+        studentIdNumber: en.studentIdNumber,
+        mobileNumber: en.mobileNumber || en.studentPhone,
+        alternativeMobileNumber: en.alternativeMobileNumber,
+        flatNumber: en.flatNumber,
+        homeAddress: en.homeAddress,
+        streetAddress: en.streetAddress,
+        city: en.city,
+        district: en.district,
+        state: en.state,
+        pincode: en.pincode,
+        address: en.address,
+        institution: en.institution,
+      });
       const title = en.courseTitle || en.courseId;
       if (title) b.courseTitles.add(title);
       const enAt = en.enrolledAt || en.updatedAt || '';
@@ -3744,6 +3914,13 @@ export class LmsService {
         studentName: b.studentName,
         studentEmail: b.studentEmail,
         registrationNumber: b.registrationNumber,
+        studentIdNumber: b.studentIdNumber,
+        mobileNumber: b.mobileNumber,
+        alternativeMobileNumber: b.alternativeMobileNumber,
+        addressSummary: b.addressSummary,
+        state: b.state,
+        pincode: b.pincode,
+        institution: b.institution,
         enrolledCoursesCount: courseTitles.length,
         enrolledCourseTitles: courseTitles,
         latestCourseId: b.latestCourseId,

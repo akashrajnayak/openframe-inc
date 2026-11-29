@@ -323,8 +323,12 @@ export interface StudentRegistration {
   district: string;
   city: string;
   houseNumber?: string;
+  homeAddress?: string;
   streetAddress?: string;
   pincode?: string;
+  alternativeMobileNumber?: string;
+  studentIdNumber?: string;
+  registrationNumber?: string;
   schoolCollegeName: string;
   currentClassQualification: string;
   interestedCourse: string;
@@ -759,6 +763,7 @@ export interface StudentProfile {
   uid: string;
   studentId: string;
   registrationNumber: string;
+  studentIdNumber?: string;
   fullName: string;
   email: string;
   mobileNumber?: string;
@@ -890,6 +895,7 @@ export interface CourseEnrollment {
   parentMobile?: string;
   consentAccepted?: boolean;
   registrationNumber: string;
+  studentIdNumber?: string;
   courseId: string;
   courseTitle: string;
   courseCategory?: string;
@@ -1428,6 +1434,13 @@ export interface AdminStudentRecord {
   studentName: string;
   studentEmail: string;
   registrationNumber?: string;
+  studentIdNumber?: string;
+  mobileNumber?: string;
+  alternativeMobileNumber?: string;
+  addressSummary?: string;
+  state?: string;
+  pincode?: string;
+  institution?: string;
   enrolledCoursesCount: number;
   enrolledCourseTitles: string[];
   latestCourseId?: string;

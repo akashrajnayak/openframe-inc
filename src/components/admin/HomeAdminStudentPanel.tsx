@@ -106,6 +106,23 @@ export const HomeAdminStudentPanel: React.FC = () => {
             studentId: r.id,
             studentName: r.fullName,
             studentEmail: r.emailAddress,
+            registrationNumber: r.registrationNumber || r.id,
+            studentIdNumber: r.studentIdNumber,
+            mobileNumber: r.mobileNumber,
+            alternativeMobileNumber: r.alternativeMobileNumber,
+            addressSummary: [
+              r.houseNumber,
+              r.homeAddress,
+              r.streetAddress,
+              r.city || r.district,
+              r.state,
+              r.pincode,
+            ]
+              .filter(Boolean)
+              .join(', '),
+            state: r.state,
+            pincode: r.pincode,
+            institution: r.schoolCollegeName,
             enrolledCoursesCount: r.interestedCourse ? 1 : 0,
             enrolledCourseTitles: r.interestedCourse ? [r.interestedCourse] : [],
             latestCourseTitle: r.interestedCourse,
@@ -119,7 +136,7 @@ export const HomeAdminStudentPanel: React.FC = () => {
             iqEqSqScore: null,
             learningAbilityScore: null,
             learningAbilityTier: 'Not Assessed Yet',
-            learningAbilityBasis: 'Registered — awaiting course quiz or project telemetry',
+            learningAbilityBasis: 'KYC Enrolled — awaiting course quiz or project telemetry',
             certificateStatus: 'In Progress',
             lastActivityAt: r.registeredAt || new Date().toISOString(),
           }));
@@ -171,6 +188,10 @@ export const HomeAdminStudentPanel: React.FC = () => {
       return (
         st.studentName.toLowerCase().includes(q) ||
         st.studentEmail.toLowerCase().includes(q) ||
+        (st.mobileNumber || '').toLowerCase().includes(q) ||
+        (st.state || '').toLowerCase().includes(q) ||
+        (st.registrationNumber || '').toLowerCase().includes(q) ||
+        (st.studentIdNumber || '').toLowerCase().includes(q) ||
         st.enrolledCourseTitles.some((t) => t.toLowerCase().includes(q)) ||
         st.learningAbilityTier.toLowerCase().includes(q)
       );
@@ -537,24 +558,69 @@ export const HomeAdminStudentPanel: React.FC = () => {
 
                               {isExpanded && (
                                 <tr className="bg-slate-50/80">
-                                  <td colSpan={5} className="px-4 py-3 text-xs text-slate-600">
-                                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                      <div className="space-y-1">
-                                        <div className="text-slate-800">
-                                          <span className="font-medium">Email:</span>{' '}
-                                          <span className="font-mono">{st.studentEmail || 'Not provided'}</span>
-                                          <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
-                                          <span className="font-medium">Status:</span> {st.certificateStatus}
-                                          {st.bestQuizScore !== null && (
+                                  <td colSpan={5} className="px-4 py-3.5 text-xs text-slate-600">
+                                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                      <div className="space-y-1.5">
+                                        <div className="text-slate-800 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                          <span>
+                                            <span className="font-semibold">Email:</span>{' '}
+                                            <span className="font-mono">{st.studentEmail || 'Not provided'}</span>
+                                          </span>
+                                          {st.mobileNumber && (
                                             <>
-                                              <span className="mx-2 text-slate-300" aria-hidden="true">·</span>
-                                              <span className="font-medium">Best Quiz:</span>{' '}
-                                              <span className="font-mono tabular-nums">{st.bestQuizScore}%</span>
+                                              <span className="text-slate-300" aria-hidden="true">·</span>
+                                              <span>
+                                                <span className="font-semibold">Mobile:</span>{' '}
+                                                <span className="font-mono tabular-nums">{st.mobileNumber}</span>
+                                                {st.alternativeMobileNumber ? ` (Alt: ${st.alternativeMobileNumber})` : ''}
+                                              </span>
+                                            </>
+                                          )}
+                                          {st.registrationNumber && (
+                                            <>
+                                              <span className="text-slate-300" aria-hidden="true">·</span>
+                                              <span>
+                                                <span className="font-semibold">Reg ID:</span>{' '}
+                                                <span className="font-mono">{st.registrationNumber}</span>
+                                              </span>
+                                            </>
+                                          )}
+                                          {st.studentIdNumber && (
+                                            <>
+                                              <span className="text-slate-300" aria-hidden="true">·</span>
+                                              <span>
+                                                <span className="font-semibold">Student ID:</span>{' '}
+                                                <span className="font-mono">{st.studentIdNumber}</span>
+                                              </span>
                                             </>
                                           )}
                                         </div>
-                                        <div className="text-[11px] text-slate-500">
-                                          Ability basis: {st.learningAbilityBasis}
+
+                                        {(st.addressSummary || st.state) && (
+                                          <div className="text-[11px] text-slate-700">
+                                            <span className="font-semibold text-slate-800">KYC Address:</span>{' '}
+                                            {st.addressSummary || st.state}
+                                            {st.state && st.addressSummary && !st.addressSummary.includes(st.state)
+                                              ? `, ${st.state}`
+                                              : ''}
+                                          </div>
+                                        )}
+
+                                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                          <span>
+                                            <span className="font-medium text-slate-700">Cert Status:</span> {st.certificateStatus}
+                                          </span>
+                                          {st.bestQuizScore !== null && (
+                                            <>
+                                              <span className="text-slate-300" aria-hidden="true">·</span>
+                                              <span>
+                                                <span className="font-medium text-slate-700">Best Quiz:</span>{' '}
+                                                <span className="font-mono tabular-nums">{st.bestQuizScore}%</span>
+                                              </span>
+                                            </>
+                                          )}
+                                          <span className="text-slate-300" aria-hidden="true">·</span>
+                                          <span>Ability basis: {st.learningAbilityBasis}</span>
                                         </div>
                                       </div>
 

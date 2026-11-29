@@ -207,21 +207,8 @@ export const Header: React.FC = () => {
             })}
           </nav>
 
-          {/* Right: Auth Actions, Admin Button & Mobile Trigger */}
+          {/* Right: Auth Actions & Mobile Trigger */}
           <div className="flex items-center gap-2 shrink-0">
-            <Link
-              to={isAdminSession ? '/admin/dashboard' : '/admin/login'}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
-                isAdminSession
-                  ? 'bg-[#0F172A] text-white border-[#0F172A] hover:bg-slate-800'
-                  : 'bg-white text-[#0F172A] border-slate-300 hover:bg-slate-100'
-              }`}
-              title={isAdminSession ? 'Open Admin Console' : 'Admin Login'}
-            >
-              <Shield className="w-3.5 h-3.5 text-[#123D32] shrink-0" style={isAdminSession ? { color: '#6ee7b7' } : undefined} />
-              <span>{isAdminSession ? 'Admin Console' : 'Admin'}</span>
-            </Link>
-
             {(currentUser && lmsUser) || isAdminSession ? (
               <div className="hidden sm:flex items-center gap-2">
                 {currentUser && lmsUser && !isAdminSession && (

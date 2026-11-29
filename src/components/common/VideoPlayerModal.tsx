@@ -262,7 +262,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <GraduationCap className="w-3.5 h-3.5" />
-                    <span>Enroll Now &middot; Pay via Razorpay</span>
+                    <span>Enroll Now &middot; Student KYC</span>
                   </button>
                 </div>
               </div>
@@ -294,12 +294,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 </div>
               </div>
 
-              {/* 90%-Off OpenFrame Grant & Certification Notice */}
+              {/* Student KYC Enrollment & Admin Certification Notice */}
               <div className="p-3.5 rounded-xl bg-blue-950/50 border border-blue-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-blue-200">
                 <div className="space-y-0.5">
-                  <div className="font-semibold text-white text-xs">90% OpenFrame Grant · Verified Certificate Track (₹300–₹2,500)</div>
+                  <div className="font-semibold text-white text-xs">Direct Student KYC Enrollment · Contact Admin for Official Certificate</div>
                   <div className="text-[11px] text-blue-300">
-                    Enroll to complete structured modules inside OpenFrame, pass the verification test (&ge;70%), verify your certificate address, and earn your QR-verified certificate.
+                    Enroll with your Student KYC details (Name, Address, State &amp; Mobile) to unlock all structured modules and quizzes immediately. Contact the OpenFrame Admin directly after completion for your certificate.
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

@@ -45,6 +45,7 @@ import { getSchoolEnrollment } from '../services/schoolService';
 import { SCHOOL_BOARDS, SCHOOL_CLASSES } from '../data/schoolCurriculumData';
 import { CourseThumbnail } from '../components/common/CourseThumbnail';
 import { GoogleSignInButton } from '../components/common/GoogleSignInButton';
+import { AdminCertificateContactCard } from '../components/common/AdminCertificateContactCard';
 import { StudentAnalytics20Charts } from '../components/student/StudentAnalytics20Charts';
 import { SocialAppShell, WorkspaceNavItem } from '../components/workspace/SocialAppShell';
 import { DonutRingChart, MiniBarChart } from '../components/workspace/DashboardCharts';
@@ -1804,9 +1805,33 @@ export const StudentDashboardPage: React.FC = () => {
                   <Award className="w-4 h-4 text-emerald-600" />
                   <span>My Issued Credentials ({certificates.length})</span>
                 </h2>
+                <AdminCertificateContactCard
+                  compact
+                  context={{
+                    studentName: studentProfile?.fullName || currentUser?.displayName || undefined,
+                    studentEmail: studentProfile?.email || currentUser?.email || undefined,
+                    registrationNumber: studentProfile?.registrationNumber || undefined,
+                    studentIdNumber: studentProfile?.studentIdNumber || undefined,
+                    mobileNumber: studentProfile?.mobileNumber || undefined,
+                    address: [
+                      studentProfile?.flatNumber || studentProfile?.houseNumber,
+                      studentProfile?.homeAddress,
+                      studentProfile?.streetAddress,
+                      studentProfile?.city,
+                      studentProfile?.state,
+                      studentProfile?.pincode,
+                    ]
+                      .filter(Boolean)
+                      .join(', '),
+                    state: studentProfile?.state || undefined,
+                    pincode: studentProfile?.pincode || undefined,
+                    courseTitle: enrollments[0]?.courseTitle || progressList[0]?.courseTitle,
+                    courseId: enrollments[0]?.courseId || progressList[0]?.courseId,
+                  }}
+                />
                 {certificates.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    Complete all 6 certification gates (Video Lessons, Verification Quiz &ge; 70%, Practical Project, Presentation Defense &amp; Faculty Evaluation) to unlock downloadable QR-verified certificates.
+                    Once the Admin verifies your completed course and approves your certificate, your downloadable QR-verified PDF certificate will appear right here.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
