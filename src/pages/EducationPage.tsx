@@ -1391,7 +1391,7 @@ export const EducationPage: React.FC = () => {
                   onClick={() => openRazorpayEnrollmentForEducationItem(selectedCourseForModal)}
                   className="px-6 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold transition-colors flex items-center space-x-1.5 shadow cursor-pointer"
                 >
-                  <span>Enroll with Student KYC</span>
+                  <span>Pay via Razorpay &amp; Enrol</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>

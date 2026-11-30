@@ -153,24 +153,19 @@ export class LmsService {
       level: course.level,
       pricingTier: course.pricingTier,
     });
-    const isDirectKycEnrollment =
-      !paymentMetadata?.razorpayPaymentId &&
-      (paymentStatusOverride === 'Complimentary' || !paymentStatusOverride);
-    const resolvedFee = isDirectKycEnrollment
-      ? 0
-      : feeAmountOverride !== undefined && Number(feeAmountOverride) >= 0
-      ? Math.round(Number(feeAmountOverride))
-      : course.price > 0
-      ? Math.round(Number(course.price))
-      : priced.finalPriceInr;
+    const resolvedFee =
+      feeAmountOverride !== undefined && Number(feeAmountOverride) > 0
+        ? Math.round(Number(feeAmountOverride))
+        : course.price > 0
+        ? Math.round(Number(course.price))
+        : priced.finalPriceInr;
 
-    const PAID_STATUSES = new Set<CourseEnrollment['paymentStatus']>(['Paid', 'Complimentary', 'Scholarship']);
+    const PAID_STATUSES = new Set<CourseEnrollment['paymentStatus']>(['Paid', 'Scholarship']);
     const isEntryVerifiedPaid = (e?: CourseEnrollment | null): boolean =>
       Boolean(
         e &&
           ((e.paymentStatus === 'Paid' && Boolean((e as any).razorpayPaymentId)) ||
-            e.paymentStatus === 'Scholarship' ||
-            e.paymentStatus === 'Complimentary')
+            e.paymentStatus === 'Scholarship')
       );
 
     // Local write-through cache helper so post-Razorpay course unlock is instant even if Firestore lags
@@ -267,17 +262,20 @@ export class LmsService {
       // Fall back to cached enrollment if Firestore read is temporarily unavailable
     }
 
+    const hasVerifiedRzp = Boolean(paymentMetadata?.razorpayPaymentId || (existingEnrollment as any)?.razorpayPaymentId);
+
     const effectivePaymentStatus: CourseEnrollment['paymentStatus'] = (() => {
-      if (paymentStatusOverride && PAID_STATUSES.has(paymentStatusOverride)) {
-        return paymentStatusOverride;
+      if (paymentStatusOverride === 'Paid' && hasVerifiedRzp) {
+        return 'Paid';
+      }
+      if (paymentStatusOverride === 'Scholarship') {
+        return 'Scholarship';
       }
       if (isEntryVerifiedPaid(existingEnrollment)) {
         return existingEnrollment!.paymentStatus;
       }
-      return paymentStatusOverride || existingEnrollment?.paymentStatus || 'Complimentary';
+      return paymentStatusOverride || existingEnrollment?.paymentStatus || 'Pending';
     })();
-
-    const hasVerifiedRzp = Boolean(paymentMetadata?.razorpayPaymentId || (existingEnrollment as any)?.razorpayPaymentId);
 
     const ad = student.addressDetails || {};
     const combinedAddress = [ad.flatNumber, ad.homeAddress, ad.streetAddress, student.city, ad.state, ad.pincode]
@@ -316,7 +314,7 @@ export class LmsService {
       courseCategory: course.category || existingEnrollment?.courseCategory || undefined,
       teacherId: assignedTeacherId || existingEnrollment?.teacherId || undefined,
       teacherName: assignedTeacherName || existingEnrollment?.teacherName || undefined,
-      status: effectivePaymentStatus === 'Paid' ? 'Payment Completed' : 'Active',
+      status: effectivePaymentStatus === 'Paid' ? 'Payment Completed' : effectivePaymentStatus === 'Scholarship' ? 'Active' : 'Pending Payment',
       paymentStatus: effectivePaymentStatus,
       feeAmount: resolvedFee,
       marketBenchmarkPrice: priced.marketBenchmarkPrice,
@@ -367,8 +365,14 @@ export class LmsService {
             recipientEmail: student.email,
             recipientRole: 'STUDENT',
             type: 'new_lesson',
-            title: `KYC Enrolled & Unlocked: ${course.title}`,
-            message: 'Your Student KYC enrollment is active. Course lessons, modules, and quizzes are unlocked. Contact Admin directly once you complete the course to receive your official certificate.',
+            title:
+              effectivePaymentStatus === 'Paid'
+                ? `Razorpay Payment Verified (₹${resolvedFee}) & Enrolled: ${course.title}`
+                : `Enrolled in ${course.title}`,
+            message:
+              effectivePaymentStatus === 'Paid'
+                ? 'Your Razorpay payment and Student KYC record are verified. Course modules, lectures, quizzes, projects, and certificate track are unlocked.'
+                : 'Complete Razorpay checkout to unlock full course modules, quizzes, and certification.',
             actionUrl: `/learn/${encodeURIComponent(course.id)}`,
             createdAt: now,
             read: false,
@@ -504,17 +508,12 @@ export class LmsService {
     if (!enrollment) return false;
     const blockedStatuses = ['Suspended', 'Rejected', 'Cancelled'];
     if (blockedStatuses.includes(String(enrollment.status || ''))) return false;
-    // Direct enrollment grants full learning access; certification is gated by Admin Course Approval.
+    // Require server-verified Razorpay payment (or Admin Scholarship grant) to unlock every course
     return Boolean(
-      enrollment.paymentStatus === 'Complimentary' ||
-        enrollment.paymentStatus === 'Paid' ||
-        enrollment.paymentStatus === 'Scholarship' ||
-        enrollment.paymentStatus === 'Pending' ||
-        enrollment.status === 'Active' ||
-        enrollment.status === 'Approved' ||
-        enrollment.status === 'Completed' ||
-        enrollment.status === 'Verified' ||
-        enrollment.status === 'Payment Completed'
+      (enrollment.paymentStatus === 'Paid' &&
+        Boolean((enrollment as any).razorpayPaymentId) &&
+        String((enrollment as any).razorpayPaymentId).length >= 6) ||
+        enrollment.paymentStatus === 'Scholarship'
     );
   }
 

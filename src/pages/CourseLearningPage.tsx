@@ -1240,25 +1240,40 @@ export const CourseLearningPage: React.FC = () => {
           </div>
 
           <p className="text-xs text-slate-600 leading-relaxed">
-            Enroll directly in <strong>{course.title}</strong> ({course.id}) to unlock all{' '}
-            <strong>{modules.length} modules</strong>, curated lectures, Quinn AI mentorship, verification quiz, and practical projects. After completing the course, submit your record for <strong>Admin Course Approval</strong> to unlock your official QR-verified certificate.
+            Complete verified Razorpay checkout for <strong>{course.title}</strong> ({course.id}) to unlock all{' '}
+            <strong>{modules.length} modules</strong>, curated lectures, Quinn AI mentorship, verification quiz, practical projects, and Admin certification review.
           </p>
 
-          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs">
-            <div>
-              <div className="font-semibold text-slate-900">{course.category} · {course.level}</div>
-              <div className="text-slate-500 mt-0.5">{course.duration} · {course.language || 'English'}</div>
-            </div>
-            <div className="text-right">
-              <div className="text-sm font-extrabold text-[#123D32]">Open Access</div>
-              <div className="text-[11px] text-emerald-700 font-semibold">Admin-Approved Cert</div>
-            </div>
-          </div>
+          {(() => {
+            const gatePricing = compute90PercentCoursePricing({
+              id: course.id,
+              title: course.title,
+              category: course.category,
+              level: course.level,
+              existingPrice: course.price,
+            });
+            return (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs">
+                <div>
+                  <div className="font-semibold text-slate-900">{course.category} · {course.level}</div>
+                  <div className="text-slate-500 mt-0.5">{course.duration} · {course.language || 'English'}</div>
+                </div>
+                <div className="text-right tabular-nums">
+                  <div className="text-base font-extrabold text-[#123D32]">
+                    {formatInr(gatePricing.finalPriceInr)}
+                  </div>
+                  <div className="text-[11px] text-emerald-700 font-semibold">
+                    90% Off · Razorpay Verified
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {!currentUser && (
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
               <div className="text-xs font-semibold text-slate-800">
-                Sign in with Google to save progress &amp; request certification
+                Sign in with Google to save your Razorpay receipt &amp; course progress
               </div>
               <GoogleSignInButton
                 role="student"
@@ -1275,7 +1290,7 @@ export const CourseLearningPage: React.FC = () => {
               onClick={() => setEnrollModalOpen(true)}
               className="flex-1 py-3 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center transition-colors cursor-pointer whitespace-nowrap shadow-sm"
             >
-              Complete Student KYC &rarr; Unlock Learning Workspace
+              Pay via Razorpay &rarr; Unlock Learning Workspace
             </button>
             <button
               type="button"

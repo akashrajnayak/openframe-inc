@@ -26,7 +26,7 @@ interface AdminCertificateContactCardProps {
 export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardProps> = ({
   context,
   title = 'Need Your Official Certificate? Contact Admin Directly',
-  subtitle = 'Course access is unlocked directly through Student KYC. Once you complete your course modules and want your official certificate, reach out directly to the OpenFrame Admin Desk with your Student ID and KYC details.',
+  subtitle = 'Once you complete your course modules and verification quiz and want your official certificate, reach out directly to the OpenFrame Admin Desk with your Student ID and KYC details.',
   compact = false,
 }) => {
   const [copied, setCopied] = useState(false);

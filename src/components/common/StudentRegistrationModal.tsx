@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   GraduationCap,
@@ -14,6 +14,11 @@ import {
   IdCard,
   BookOpen,
   Loader2,
+  CreditCard,
+  ExternalLink,
+  RefreshCw,
+  KeyRound,
+  Lock,
 } from 'lucide-react';
 import { useRouter } from '../../router/RouterContext';
 import { useAuth } from '../../context/AuthContext';
@@ -23,7 +28,21 @@ import { marketplaceService, cacheYouTubeCourse } from '../../services/marketpla
 import { standaloneMockService } from '../../services/standaloneMockService';
 import { storageService } from '../../services/storageService';
 import { SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES } from '../../utils/searchIntelligence';
-import { ALL_INDIAN_STATES_AND_UTS } from '../../utils/pricingEngine';
+import {
+  ALL_INDIAN_STATES_AND_UTS,
+  compute90PercentCoursePricing,
+  formatInr,
+} from '../../utils/pricingEngine';
+import {
+  fetchLiveRazorpayConfig,
+  launchLiveRazorpayPayment,
+  createRazorpayPaymentLink,
+  checkRazorpayPaymentLinkStatus,
+  isRunningInEmbeddedIframe,
+  type LiveRazorpayConfig,
+  type HostedRazorpayPaymentLink,
+} from '../../services/razorpayCheckoutService';
+import { RazorpayKeyPromptModal } from './RazorpayKeyPromptModal';
 import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 
 interface StudentRegistrationModalProps {
@@ -44,7 +63,18 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   courseCategory = 'Information Technology',
 }) => {
   const { navigate } = useRouter();
-  const { currentUser, studentProfile } = useAuth();
+  const { currentUser, studentProfile, isSuperAdmin } = useAuth();
+
+  // Razorpay state
+  const [razorpayConfig, setRazorpayConfig] = useState<LiveRazorpayConfig | null>(null);
+  const [loadingGateway, setLoadingGateway] = useState(false);
+  const [hostedLink, setHostedLink] = useState<HostedRazorpayPaymentLink | null>(null);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [checkingLinkStatus, setCheckingLinkStatus] = useState(false);
+  const [keySetupOpen, setKeySetupOpen] = useState(false);
+  const [verifiedPaymentId, setVerifiedPaymentId] = useState('');
+  const pollTimerRef = useRef<number | null>(null);
+  const embeddedIframe = useMemo(() => isRunningInEmbeddedIframe(), []);
 
   // Student KYC Form fields
   const [fullName, setFullName] = useState('');
@@ -53,7 +83,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   const [emailAddress, setEmailAddress] = useState('');
   const [studentIdNumber, setStudentIdNumber] = useState('');
   const [dob, setDob] = useState('');
-  const [gender, setGender] = useState('');
   const [state, setState] = useState('Karnataka');
   const [district, setDistrict] = useState('');
   const [city, setCity] = useState('');
@@ -78,10 +107,40 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   const [resolvedRegId, setResolvedRegId] = useState('');
   const [unlockedCourseId, setUnlockedCourseId] = useState('');
 
+  const pricing = useMemo(
+    () =>
+      compute90PercentCoursePricing({
+        id: courseId || undefined,
+        title: courseTitle,
+        category: courseCategory,
+      }),
+    [courseId, courseTitle, courseCategory]
+  );
+
+  const loadRazorpayGateway = async () => {
+    setLoadingGateway(true);
+    try {
+      const cfg = await fetchLiveRazorpayConfig();
+      setRazorpayConfig(cfg);
+    } finally {
+      setLoadingGateway(false);
+    }
+  };
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
     setErrorMsg('');
     setIsSubmitted(false);
+    setHostedLink(null);
+    setVerifiedPaymentId('');
+    void loadRazorpayGateway();
+
     const activeUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
     const localProfile = standaloneMockService.getUserData(activeUid);
     setFullName(studentProfile?.fullName || currentUser?.displayName || localProfile?.fullName || '');
@@ -100,6 +159,42 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     setSchoolCollegeName(studentProfile?.institution || '');
   }, [isOpen, currentUser, studentProfile]);
 
+  useEffect(() => {
+    if (!isOpen || !hostedLink || isSubmitted) {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      return;
+    }
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const status = await checkRazorpayPaymentLinkStatus(hostedLink.paymentLinkId);
+        if (status.paid && status.paymentId) {
+          if (pollTimerRef.current) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          await finalizePaidRegistration({
+            orderId: status.orderId || hostedLink.paymentLinkId,
+            paymentId: status.paymentId,
+            amountInr: status.amountPaidInr || hostedLink.amountInr || pricing.finalPriceInr,
+            verifiedAt: status.verifiedAt || new Date().toISOString(),
+          });
+        }
+      } catch {
+        // transient poll error
+      }
+    }, 5000);
+    return () => {
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, hostedLink, isSubmitted]);
+
   const computeAge = (dateStr: string): number | null => {
     if (!dateStr) return null;
     const birth = new Date(dateStr);
@@ -116,10 +211,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-
+  const validateForm = (): string | null => {
     const cleanName = fullName.trim();
     const cleanEmail = emailAddress.trim();
     const cleanMobile = mobileNumber.replace(/\D/g, '');
@@ -127,44 +219,55 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     const cleanPin = pincode.replace(/\D/g, '');
 
     if (!cleanName || cleanName.length < 2) {
-      setErrorMsg('Please enter your full name.');
-      return;
+      return 'Please enter your full name.';
     }
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setErrorMsg('Please enter a valid email address.');
-      return;
+      return 'Please enter a valid email address.';
     }
     if (cleanMobile.length !== 10) {
-      setErrorMsg('Please enter a valid 10-digit primary mobile number.');
-      return;
+      return 'Please enter a valid 10-digit primary mobile number.';
     }
     if (cleanAltMobile.length > 0 && cleanAltMobile.length !== 10) {
-      setErrorMsg('Alternative mobile number must be 10 digits or left blank.');
-      return;
+      return 'Alternative mobile number must be 10 digits or left blank.';
     }
     if (!homeAddress.trim() || !streetAddress.trim() || !city.trim()) {
-      setErrorMsg('Please complete your Home Address, Street/Area, and City.');
-      return;
+      return 'Please complete your Home Address, Street/Area, and City.';
     }
     if (!state.trim()) {
-      setErrorMsg('Please select your State / Union Territory.');
-      return;
+      return 'Please select your State / Union Territory.';
     }
     if (cleanPin.length !== 6) {
-      setErrorMsg('Please enter a valid 6-digit Pin Code.');
-      return;
+      return 'Please enter a valid 6-digit Pin Code.';
     }
     if (isMinor && (!parentName.trim() || parentMobile.replace(/\D/g, '').length < 10 || !guardianConsentAccepted)) {
-      setErrorMsg('Guardian name, 10-digit mobile, and consent are required for students under 18.');
-      return;
+      return 'Guardian name, 10-digit mobile, and consent are required for students under 18.';
     }
     if (!consentAccepted) {
-      setErrorMsg('Please accept the Student KYC enrollment & DPDP Act 2023 consent checkbox.');
-      return;
+      return 'Please accept the Razorpay checkout and DPDP Act 2023 consent checkbox.';
     }
+    if (!razorpayConfig?.configured) {
+      return (
+        razorpayConfig?.note ||
+        'Razorpay payment gateway is not configured yet. Ask the Super Admin to insert Razorpay API keys.'
+      );
+    }
+    return null;
+  };
 
+  const finalizePaidRegistration = async (receipt: {
+    orderId: string;
+    paymentId: string;
+    amountInr: number;
+    verifiedAt: string;
+  }) => {
     setIsSubmitting(true);
     try {
+      const cleanName = fullName.trim();
+      const cleanEmail = emailAddress.trim();
+      const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
+      const cleanAltMobile = alternativeMobileNumber.replace(/\D/g, '').slice(0, 10);
+      const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
+
       const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
       const regNo =
         studentProfile?.registrationNumber ||
@@ -177,7 +280,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         whatsappNumber: cleanMobile,
         emailAddress: cleanEmail,
         dob: dob || '',
-        gender: gender || undefined,
         country: 'India',
         state: state.trim(),
         district: (district || city).trim(),
@@ -200,7 +302,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         consentAccepted: true,
       };
 
-      // 1. Save to Firestore student_registrations + local storage
       storageService.saveStudentRegistration(registrationPayload);
       await submitStudentRegistration({
         ...registrationPayload,
@@ -208,12 +309,11 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         status: 'Enrolled',
       }).catch(() => {});
 
-      // 2. Resolve or construct course object and unlock direct KYC enrollment
       let targetCourse = courseId ? await marketplaceService.getCourseById(courseId).catch(() => null) : null;
       if (!targetCourse) {
         const safeId =
           courseId ||
-          (videoId ? `yt-${videoId}` : `kyc-${courseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`);
+          (videoId ? `yt-${videoId}` : `rzp-${courseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`);
         targetCourse = {
           id: safeId,
           title: courseTitle,
@@ -224,9 +324,11 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           level: 'Beginner',
           duration: 'Self-Paced',
           estimatedHours: 6,
-          pricingTier: 'Starter',
-          price: 0,
-          isFree: true,
+          pricingTier: pricing.pricingTier,
+          price: receipt.amountInr,
+          marketBenchmarkPrice: pricing.marketBenchmarkPriceInr,
+          discountPercent: pricing.discountPercent,
+          isFree: false,
           status: 'Published',
           courseType: videoId ? 'youtube_video' : 'structured_course',
           contentType: 'Full course',
@@ -239,14 +341,14 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           certificateEligibility: true,
           thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
           imageUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
-          shortDesc: `Student KYC enrolled course: ${courseTitle}`,
-          description: `Structured learning workspace for ${courseTitle}. Contact Admin directly after completion for official certification.`,
-          learningObjectives: ['Complete guided modules', 'Pass verification quiz', 'Contact Admin for official certificate'],
+          shortDesc: `Razorpay verified course: ${courseTitle}`,
+          description: `Structured learning workspace for ${courseTitle}.`,
+          learningObjectives: ['Complete guided modules', 'Pass verification quiz', 'Earn official certificate'],
           targetAudience: 'Students and self-paced learners',
           skillsAcquired: [courseCategory],
           practicalProjects: [`Applied Project: ${courseTitle}`],
           assessmentMethod: 'Modules + Verification Quiz + Admin Certification Review',
-          certificateNote: 'Contact OpenFrame Admin directly upon completion to obtain your official certificate.',
+          certificateNote: 'Eligible for OpenFrame QR-verified certificate upon completion.',
           updatedAt: new Date().toISOString(),
           modules: [
             {
@@ -292,8 +394,14 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
               state: state.trim(),
             },
           },
-          'Complimentary',
-          0
+          'Paid',
+          receipt.amountInr,
+          {
+            razorpayOrderId: receipt.orderId,
+            razorpayPaymentId: receipt.paymentId,
+            paymentGateway: 'Razorpay',
+            verifiedAt: receipt.verifiedAt,
+          }
         );
         setResolvedRegId(enrollment.registrationNumber || regNo);
         setUnlockedCourseId(targetCourse.id);
@@ -301,11 +409,129 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         setResolvedRegId(regNo);
       }
 
+      setVerifiedPaymentId(receipt.paymentId);
+      setHostedLink(null);
       setIsSubmitted(true);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to complete Student KYC registration. Please try again.');
+      setErrorMsg(
+        err?.message ||
+          `Payment ${receipt.paymentId} succeeded, but finalizing registration failed. Contact Admin with your Payment ID.`
+      );
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handlePayAndRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+
+    const validationError = validateForm();
+    if (validationError) {
+      setErrorMsg(validationError);
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
+      const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
+      const verified = await launchLiveRazorpayPayment({
+        amountInr: pricing.finalPriceInr,
+        courseId: courseId || undefined,
+        courseTitle,
+        userId: learnerUid,
+        purpose: `Course Registration: ${courseTitle}`,
+        description: `OpenFrame Education — ${courseTitle}`,
+        customerName: fullName.trim(),
+        customerEmail: emailAddress.trim(),
+        customerPhone: cleanMobile,
+        notes: {
+          courseTitle: courseTitle.slice(0, 120),
+          studentName: fullName.trim().slice(0, 100),
+          state: state.trim().slice(0, 60),
+        },
+      });
+
+      await finalizePaidRegistration({
+        orderId: verified.orderId,
+        paymentId: verified.paymentId,
+        amountInr: pricing.finalPriceInr,
+        verifiedAt: verified.verifiedAt,
+      });
+    } catch (err: any) {
+      if (err?.code === 'PAYMENT_CANCELLED') {
+        setErrorMsg(
+          'Razorpay checkout was closed before payment completed. Retry or use the Official Razorpay Payment Page button below.'
+        );
+      } else {
+        setErrorMsg(
+          err?.message ||
+            'Unable to open Razorpay Checkout. Try the Official Razorpay Payment Link option below.'
+        );
+      }
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCreateHostedLink = async () => {
+    setErrorMsg('');
+    const validationError = validateForm();
+    if (validationError) {
+      setErrorMsg(validationError);
+      return;
+    }
+
+    setCreatingLink(true);
+    try {
+      const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
+      const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
+      const link = await createRazorpayPaymentLink({
+        amountInr: pricing.finalPriceInr,
+        courseId: courseId || undefined,
+        courseTitle,
+        userId: learnerUid,
+        purpose: `Course Registration: ${courseTitle}`,
+        description: `OpenFrame Education — ${courseTitle}`,
+        customerName: fullName.trim(),
+        customerEmail: emailAddress.trim(),
+        customerPhone: cleanMobile,
+        notes: {
+          courseTitle: courseTitle.slice(0, 120),
+          studentName: fullName.trim().slice(0, 100),
+          state: state.trim().slice(0, 60),
+        },
+      });
+      setHostedLink(link);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to generate Razorpay Payment Link.');
+    } finally {
+      setCreatingLink(false);
+    }
+  };
+
+  const handleVerifyHostedLink = async () => {
+    if (!hostedLink) return;
+    setErrorMsg('');
+    setCheckingLinkStatus(true);
+    try {
+      const status = await checkRazorpayPaymentLinkStatus(hostedLink.paymentLinkId);
+      if (status.paid && status.paymentId) {
+        await finalizePaidRegistration({
+          orderId: status.orderId || hostedLink.paymentLinkId,
+          paymentId: status.paymentId,
+          amountInr: status.amountPaidInr || hostedLink.amountInr || pricing.finalPriceInr,
+          verifiedAt: status.verifiedAt || new Date().toISOString(),
+        });
+      } else {
+        setErrorMsg(
+          `Payment status is currently "${status.status}". Complete payment on Razorpay and click Verify again.`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to check Razorpay payment status.');
+    } finally {
+      setCheckingLinkStatus(false);
     }
   };
 
@@ -325,13 +551,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
               <GraduationCap className="w-4 h-4" />
-              <span>OpenFrame Student KYC Registration &amp; Enrollment</span>
+              <span>OpenFrame Student Enrollment · Verified Razorpay Checkout</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold mt-1 text-white truncate">
               {courseTitle}
             </h2>
             <p className="text-xs text-emerald-100/90 mt-1">
-              Complete your Student KYC details (Name, ID, Mobile, Address &amp; State) to unlock the course directly. Contact the Admin directly when you are ready for your certificate.
+              Complete your Student KYC details and pay {formatInr(pricing.finalPriceInr)} via Razorpay (90% OpenFrame Grant) to unlock your course immediately.
             </p>
           </div>
           <button
@@ -354,10 +580,10 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   </div>
                   <div className="space-y-1">
                     <h3 className="text-base font-bold text-emerald-950">
-                      Student KYC Registration Confirmed!
+                      Razorpay Payment Verified &amp; Enrollment Active!
                     </h3>
                     <p className="text-xs text-emerald-800 leading-relaxed">
-                      Your Student ID and residential KYC details have been saved to our database and your course access is active.
+                      Your Razorpay payment and Student KYC details have been verified and recorded. Your course is now unlocked.
                     </p>
                   </div>
                 </div>
@@ -365,18 +591,16 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 <div className="bg-white rounded-xl border border-emerald-200/80 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Razorpay Payment ID
+                    </span>
+                    <span className="font-mono font-bold text-emerald-800">{verifiedPaymentId}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                       Student Registration ID
                     </span>
                     <span className="font-mono font-bold text-[#123D32]">{resolvedRegId}</span>
                   </div>
-                  {studentIdNumber.trim() && (
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                        Institution / Roll ID
-                      </span>
-                      <span className="font-mono font-bold text-slate-800">{studentIdNumber.trim()}</span>
-                    </div>
-                  )}
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                       Student Name
@@ -426,6 +650,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
               </div>
 
               <AdminCertificateContactCard
+                compact
                 context={{
                   studentName: fullName,
                   studentEmail: emailAddress,
@@ -441,7 +666,59 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
               />
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-5 text-xs">
+            <form onSubmit={handlePayAndRegister} className="space-y-5 text-xs">
+              {/* Fee & Razorpay Gateway Status Banner */}
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-blue-50/70 border border-emerald-200/80 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#123D32]">
+                      {pricing.bandLabel} · Verified Razorpay Checkout
+                    </div>
+                    <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
+                      <span className="text-2xl font-extrabold text-slate-900">
+                        {formatInr(pricing.finalPriceInr)}
+                      </span>
+                      <span className="text-xs text-slate-400 line-through">
+                        {formatInr(pricing.marketBenchmarkPriceInr)}
+                      </span>
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        90% Off Market
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {loadingGateway ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        <span>Checking Razorpay...</span>
+                      </span>
+                    ) : razorpayConfig?.configured ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>Razorpay Ready</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900">
+                        <AlertCircle className="w-3.5 h-3.5 text-amber-700" />
+                        <span>Keys Needed</span>
+                      </span>
+                    )}
+
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setKeySetupOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3 text-emerald-300" />
+                        <span>{razorpayConfig?.configured ? 'Update Keys' : 'Insert Keys'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {errorMsg && (
                 <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -456,7 +733,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <span>1. Student Identity &amp; Contact</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Full Name *</label>
                     <input
@@ -465,7 +742,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Full legal name"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -479,7 +756,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={emailAddress}
                       onChange={(e) => setEmailAddress(e.target.value)}
                       placeholder="student@example.com"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -495,13 +772,11 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={mobileNumber}
                       onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
                       placeholder="10-digit primary mobile"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      Alternative Mobile (Optional)
-                    </label>
+                    <label className="block font-bold text-slate-700 mb-1">Alternative Mobile (Optional)</label>
                     <input
                       type="tel"
                       inputMode="numeric"
@@ -511,20 +786,20 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                         setAlternativeMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))
                       }
                       placeholder="10-digit alternate mobile"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <IdCard className="w-3 h-3 text-slate-400" />
-                      <span>Student / Roll / College ID (Optional)</span>
+                      <span>Student / Roll ID (Optional)</span>
                     </label>
                     <input
                       type="text"
                       value={studentIdNumber}
                       onChange={(e) => setStudentIdNumber(e.target.value)}
-                      placeholder="USN / Roll No. / Institution ID"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      placeholder="USN / Roll No. / College ID"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -536,7 +811,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       type="date"
                       value={dob}
                       onChange={(e) => setDob(e.target.value)}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                 </div>
@@ -546,10 +821,10 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
               <div className="space-y-3">
                 <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
                   <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
-                  <span>2. Residential Address &amp; State (KYC Database Record)</span>
+                  <span>2. Residential Address &amp; State (Student KYC)</span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block font-bold text-slate-700 mb-1">Home / Building Address *</label>
                     <input
@@ -558,7 +833,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={homeAddress}
                       onChange={(e) => setHomeAddress(e.target.value)}
                       placeholder="House / Building Name"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -568,18 +843,18 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={houseNumber}
                       onChange={(e) => setHouseNumber(e.target.value)}
                       placeholder="e.g., Flat 204 / Door No. 12"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block font-bold text-slate-700 mb-1">Street / Area / Locality *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Street / Area / Landmark *</label>
                     <input
                       type="text"
                       required
                       value={streetAddress}
                       onChange={(e) => setStreetAddress(e.target.value)}
                       placeholder="Street / Main Road / Landmark"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -590,7 +865,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
                       placeholder="e.g., Bengaluru"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -600,7 +875,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={district}
                       onChange={(e) => setDistrict(e.target.value)}
                       placeholder="District"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                   <div>
@@ -609,7 +884,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       required
                       value={state}
                       onChange={(e) => setState(e.target.value)}
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     >
                       <option value="">Select Indian State / UT</option>
                       {ALL_INDIAN_STATES_AND_UTS.map((st) => (
@@ -629,14 +904,14 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       value={pincode}
                       onChange={(e) => setPincode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="e.g., 560001"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Section 3: Academic & Preferences */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* Section 3: Academic Preferences */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">School / College / Company</label>
                   <input
@@ -644,7 +919,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     value={schoolCollegeName}
                     onChange={(e) => setSchoolCollegeName(e.target.value)}
                     placeholder="Institution name"
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   />
                 </div>
                 <div>
@@ -654,7 +929,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     value={currentQualification}
                     onChange={(e) => setCurrentQualification(e.target.value)}
                     placeholder="e.g., B.Tech, Class 12, Graduate"
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   />
                 </div>
                 <div>
@@ -662,7 +937,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <select
                     value={preferredLanguage}
                     onChange={(e) => setPreferredLanguage(e.target.value)}
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   >
                     {SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES.map((lang) => (
                       <option key={lang.code} value={lang.label}>
@@ -680,7 +955,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                         e.target.value as 'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'
                       )
                     }
-                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                   >
                     <option value="Hybrid / Practical Labs">Hybrid / Practical Labs</option>
                     <option value="Recorded Lessons">Recorded Lessons (Self-Paced)</option>
@@ -689,9 +964,8 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 </div>
               </div>
 
-              {/* Minor Guardian Details */}
               {isMinor && (
-                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2.5">
                   <div className="font-bold text-amber-900">
                     Parent / Guardian Consent (Required for Students Under 18)
                   </div>
@@ -723,13 +997,12 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       className="mt-0.5 rounded border-amber-400 text-[#123D32]"
                     />
                     <span className="text-[11px] text-amber-900">
-                      I am the parent / legal guardian and approve this minor learner&apos;s KYC enrollment.
+                      I am the parent / legal guardian and approve this minor learner&apos;s enrollment.
                     </span>
                   </label>
                 </div>
               )}
 
-              {/* Consent */}
               <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
@@ -738,38 +1011,106 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   className="mt-0.5 rounded border-slate-300 text-[#123D32]"
                 />
                 <span className="text-[11px] text-slate-700 leading-relaxed">
-                  I agree to store my Student KYC details in the OpenFrame database for course access and Admin certification verification under the DPDP Act 2023. I understand I can contact the Admin directly after completing the course to obtain my certificate.
+                  I agree to complete secure Razorpay checkout ({formatInr(pricing.finalPriceInr)}) and store my Student KYC details for course access and certification under the DPDP Act 2023.
                 </span>
               </label>
 
-              {/* Submit */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                  <ShieldCheck className="w-4 h-4 text-[#123D32] shrink-0" />
-                  <span>Direct KYC Access · Contact Admin for Certificate</span>
+              {/* Hosted Razorpay Link Block */}
+              {hostedLink && (
+                <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 space-y-3">
+                  <div>
+                    <div className="text-xs font-bold text-blue-950">
+                      Official Razorpay Payment Page Ready ({formatInr(hostedLink.amountInr)})
+                    </div>
+                    <p className="text-[11px] text-blue-800 mt-0.5">
+                      Open the Razorpay payment page in a new tab. Once paid, your course unlocks automatically.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={hostedLink.shortUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Razorpay Payment Page</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleVerifyHostedLink}
+                      disabled={checkingLinkStatus || isSubmitting}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-blue-100 border border-blue-300 text-blue-900 font-bold text-xs cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLinkStatus ? 'animate-spin' : ''}`} />
+                      <span>{checkingLinkStatus ? 'Verifying...' : 'Verify Payment Status'}</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-6 py-3 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-60"
-                >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Submitting Student KYC...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Complete KYC &amp; Unlock Course</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </>
-                  )}
-                </button>
+              )}
+
+              {/* Action Buttons */}
+              <div className="space-y-2.5 pt-1">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || creatingLink || !razorpayConfig?.configured}
+                    className="flex-1 px-5 py-3.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Processing Razorpay Checkout...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CreditCard className="w-4 h-4 text-emerald-300" />
+                        <span>Pay {formatInr(pricing.finalPriceInr)} via Razorpay &amp; Enroll</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleCreateHostedLink}
+                    disabled={isSubmitting || creatingLink || !razorpayConfig?.configured}
+                    className="px-4 py-3.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {creatingLink ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Creating Link...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{embeddedIframe ? 'Razorpay Payment Page' : 'Payment Link'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+                  <Lock className="w-3.5 h-3.5 text-[#123D32]" />
+                  <span>Verified Server-Side via Razorpay HMAC-SHA256</span>
+                </div>
               </div>
             </form>
           )}
         </div>
       </div>
+
+      {isSuperAdmin && (
+        <RazorpayKeyPromptModal
+          isOpen={keySetupOpen}
+          onClose={() => setKeySetupOpen(false)}
+          onSaved={() => {
+            setKeySetupOpen(false);
+            void loadRazorpayGateway();
+          }}
+        />
+      )}
     </div>
   );
 };
