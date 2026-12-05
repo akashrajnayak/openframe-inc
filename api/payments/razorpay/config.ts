@@ -1,4 +1,5 @@
 import {
+  checkRazorpayCredentialsLiveHealth,
   getActiveRazorpayCredentials,
   getRazorpayEnvDiagnostics,
   sendJson,
@@ -13,6 +14,11 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
 
   const creds = await getActiveRazorpayCredentials();
   const diag = getRazorpayEnvDiagnostics();
+  const health = creds.configured
+    ? await checkRazorpayCredentialsLiveHealth(creds)
+    : { authVerified: false, authFailed: false, error: '' };
+  const effectiveConfigured = Boolean(creds.configured && !health.authFailed);
+
   let unconfiguredNote =
     'Razorpay credentials not configured. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel → Settings → Environment Variables (Production) and Redeploy.';
   if (diag.hasKeyId && !diag.hasKeySecret) {
@@ -26,11 +32,18 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
   return sendJson(res, 200, {
     ok: true,
     gateway: 'razorpay',
-    configured: creds.configured,
-    keyId: creds.configured ? creds.keyId : null,
+    configured: effectiveConfigured,
+    hasSavedKeys: creds.configured,
+    authVerified: health.authVerified,
+    authFailed: health.authFailed,
+    keyId: creds.keyId || null,
+    keyIdPrefix: creds.keyId ? creds.keyId.slice(0, 14) : null,
     mode: creds.mode,
+    source: creds.source,
     currency: 'INR',
-    note: creds.configured
+    note: health.authFailed
+      ? health.error
+      : effectiveConfigured
       ? `Razorpay ${creds.mode.toUpperCase()} server-side verification active.`
       : creds.source === 'super_admin_disabled'
       ? 'Razorpay online checkout is currently paused by Super Admin.'

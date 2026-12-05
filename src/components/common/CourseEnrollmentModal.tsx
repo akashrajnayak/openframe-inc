@@ -224,6 +224,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
         }
         const pid = String((match as any).razorpayPaymentId || '').trim();
         if (!isAuthenticRazorpayPaymentId(pid)) {
+          lmsService.purgeInvalidLocalEnrollment(activeLearnerUid, course.id);
           setAlreadyEnrolled(null);
           return;
         }
@@ -232,6 +233,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
         if (!mounted) return;
         if (liveCheck.ok && !liveCheck.authentic) {
           // Razorpay confirmed this payment ID does not exist or was never captured
+          lmsService.purgeInvalidLocalEnrollment(activeLearnerUid, course.id);
           setAlreadyEnrolled(null);
           return;
         }
@@ -608,7 +610,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
               {course.title}
             </h2>
             <p className="text-xs text-emerald-100/90 mt-1">
-              Enter your Student KYC details and complete secure Razorpay checkout ({formatInr(pricing.finalPriceInr)}) to unlock instant course access.
+              Complete secure Razorpay checkout ({formatInr(pricing.finalPriceInr)}) to unlock instant course access. Student KYC details below are optional.
             </p>
           </div>
           <button

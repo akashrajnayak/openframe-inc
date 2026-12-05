@@ -45,6 +45,10 @@ import { quinnAiService } from '../services/quinnAiService';
 import { youtubeVideoService } from '../services/youtubeVideoService';
 import { lmsService } from '../services/lmsService';
 import { standaloneMockService } from '../services/standaloneMockService';
+import {
+  isAuthenticRazorpayPaymentId,
+  verifyRazorpayPaymentLive,
+} from '../services/razorpayCheckoutService';
 import { CourseThumbnail } from '../components/common/CourseThumbnail';
 import { CourseEnrollmentModal } from '../components/common/CourseEnrollmentModal';
 import { AdminCertificateContactCard } from '../components/common/AdminCertificateContactCard';
@@ -353,6 +357,20 @@ export const CourseLearningPage: React.FC = () => {
             setLoading(false);
           }
           return;
+        }
+        if (paidMatch.paymentStatus === 'Paid') {
+          const pid = String((paidMatch as any).razorpayPaymentId || '').trim();
+          const liveCheck = isAuthenticRazorpayPaymentId(pid)
+            ? await verifyRazorpayPaymentLive(pid)
+            : { ok: true, authentic: false, paid: false };
+          if (!active) return;
+          if (liveCheck.ok && !liveCheck.authentic) {
+            lmsService.purgeInvalidLocalEnrollment(effectiveStudentUid, found.id);
+            setRequiresEnrollment(true);
+            setEnrollModalOpen(true);
+            setLoading(false);
+            return;
+          }
         }
         verifiedPaymentStatus = paidMatch.paymentStatus as 'Paid' | 'Complimentary' | 'Scholarship';
       }
@@ -1219,11 +1237,11 @@ export const CourseLearningPage: React.FC = () => {
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div className="rounded-xl bg-[#123D32] text-white px-3 py-2 font-bold flex items-center gap-2">
               <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">1</span>
-              <span>Enroll &amp; Learn Free</span>
+              <span>Pay via Razorpay &amp; Enroll</span>
             </div>
             <div className="rounded-xl bg-slate-100 text-slate-600 px-3 py-2 font-semibold flex items-center gap-2">
               <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center shrink-0">2</span>
-              <span>Admin Cert Approval</span>
+              <span>Access &amp; Certification</span>
             </div>
           </div>
 
@@ -1233,7 +1251,7 @@ export const CourseLearningPage: React.FC = () => {
             </div>
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#123D32]">
-                Step 1: Enroll for Instant Learning Access
+                Step 1: Complete Razorpay Checkout to Unlock Course
               </div>
               <h1 className="text-lg font-bold text-[#18221F]">{course.title}</h1>
             </div>

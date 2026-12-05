@@ -41,7 +41,7 @@ export interface LiveRazorpayPaymentLookup {
 
 export function isAuthenticRazorpayPaymentId(raw: unknown): boolean {
   const id = String(raw || '').trim();
-  if (!/^pay_[A-Za-z0-9]{14}$/.test(id)) return false;
+  if (!/^pay_[A-Za-z0-9]{14,20}$/.test(id)) return false;
   if (/^pay_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i.test(id)) return false;
   return true;
 }

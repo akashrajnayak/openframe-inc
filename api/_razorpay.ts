@@ -40,6 +40,22 @@ export type VercelApiResponse = ServerResponse & {
 export const RAZORPAY_KEY_ID_PATTERN = /^rzp_(live|test)_[a-zA-Z0-9]+$/;
 export const RAZORPAY_ORDER_ID_PATTERN = /^order_[a-zA-Z0-9]+$/;
 export const RAZORPAY_PLINK_ID_PATTERN = /^plink_[a-zA-Z0-9]+$/;
+export const FAKE_RZP_ID_PREFIX_PATTERN = /^(pay|order|plink)_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i;
+
+export function isAuthenticRazorpayPaymentIdServer(raw: unknown): boolean {
+  const id = String(raw || '').trim();
+  if (!/^pay_[A-Za-z0-9]{14,20}$/.test(id)) return false;
+  if (FAKE_RZP_ID_PREFIX_PATTERN.test(id)) return false;
+  return true;
+}
+
+export function cleanCredentialValue(raw: unknown): string {
+  let s = String(raw ?? '').trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.replace(/[\r\n\t]+/g, '').trim();
+}
 
 const SERVER_SUPER_ADMIN_EMAILS = new Set([
   'akashrajnayak@gmail.com',
@@ -48,6 +64,13 @@ const SERVER_SUPER_ADMIN_EMAILS = new Set([
 
 let cachedFirebaseProject: { projectId: string; firestoreDatabaseId: string } | null = null;
 let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+let cachedRzpHealth: {
+  fingerprint: string;
+  authVerified: boolean;
+  authFailed: boolean;
+  error: string;
+  checkedAt: number;
+} | null = null;
 let memoryOverride: {
   keyId: string;
   keySecret: string;
@@ -59,8 +82,56 @@ let memoryOverride: {
   updatedAt: string;
 } | null = null;
 
+export function invalidateRazorpayHealthCache(): void {
+  cachedRzpHealth = null;
+}
+
+export async function checkRazorpayCredentialsLiveHealth(creds: {
+  configured: boolean;
+  keyId: string;
+  keySecret: string;
+}): Promise<{ authVerified: boolean; authFailed: boolean; error: string }> {
+  if (!creds.configured || !creds.keyId || !creds.keySecret) {
+    return { authVerified: false, authFailed: false, error: '' };
+  }
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(`${creds.keyId}:${creds.keySecret}`)
+    .digest('hex')
+    .slice(0, 16);
+  const now = Date.now();
+  if (cachedRzpHealth && cachedRzpHealth.fingerprint === fingerprint && now - cachedRzpHealth.checkedAt < 45_000) {
+    return {
+      authVerified: cachedRzpHealth.authVerified,
+      authFailed: cachedRzpHealth.authFailed,
+      error: cachedRzpHealth.error,
+    };
+  }
+  try {
+    const authBasic = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+    const resp = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+      method: 'GET',
+      headers: { Authorization: `Basic ${authBasic}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (resp.ok) {
+      cachedRzpHealth = { fingerprint, authVerified: true, authFailed: false, error: '', checkedAt: now };
+      return { authVerified: true, authFailed: false, error: '' };
+    }
+    if (resp.status === 401) {
+      const error =
+        'Razorpay rejected the saved Key ID / Key Secret (401 Authentication failed). Super Admin must update valid keys from Razorpay Dashboard.';
+      cachedRzpHealth = { fingerprint, authVerified: false, authFailed: true, error, checkedAt: now };
+      return { authVerified: false, authFailed: true, error };
+    }
+    return { authVerified: false, authFailed: false, error: `Razorpay API returned HTTP ${resp.status}.` };
+  } catch {
+    return { authVerified: false, authFailed: false, error: '' };
+  }
+}
+
 export function inferRazorpayMode(keyId: string, fallback: RazorpayMode = 'live'): RazorpayMode {
-  const trimmed = String(keyId || '').trim();
+  const trimmed = cleanCredentialValue(keyId);
   if (trimmed.startsWith('rzp_test_')) return 'test';
   if (trimmed.startsWith('rzp_live_')) return 'live';
   return fallback;
@@ -122,19 +193,19 @@ export function getRazorpayEnvDiagnostics(): {
   hasDatabase: boolean;
   isVercel: boolean;
 } {
-  const envKeyId = (
+  const envKeyId = cleanCredentialValue(
     process.env.RAZORPAY_KEY_ID ||
-    process.env.RAZORPAY_API_KEY ||
-    process.env.VITE_RAZORPAY_KEY_ID ||
-    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-    ''
-  ).trim();
-  const envKeySecret = (
+      process.env.RAZORPAY_API_KEY ||
+      process.env.VITE_RAZORPAY_KEY_ID ||
+      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+      ''
+  );
+  const envKeySecret = cleanCredentialValue(
     process.env.RAZORPAY_KEY_SECRET ||
-    process.env.RAZORPAY_SECRET ||
-    process.env.RAZORPAY_API_SECRET ||
-    ''
-  ).trim();
+      process.env.RAZORPAY_SECRET ||
+      process.env.RAZORPAY_API_SECRET ||
+      ''
+  );
   return {
     hasKeyId: Boolean(envKeyId),
     hasKeySecret: Boolean(envKeySecret),
@@ -144,20 +215,20 @@ export function getRazorpayEnvDiagnostics(): {
 }
 
 function resolveFromEnvironment(): ActiveRazorpayCredentials {
-  const envKeyId = (
+  const envKeyId = cleanCredentialValue(
     process.env.RAZORPAY_KEY_ID ||
-    process.env.RAZORPAY_API_KEY ||
-    process.env.VITE_RAZORPAY_KEY_ID ||
-    process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-    ''
-  ).trim();
-  const envKeySecret = (
+      process.env.RAZORPAY_API_KEY ||
+      process.env.VITE_RAZORPAY_KEY_ID ||
+      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
+      ''
+  );
+  const envKeySecret = cleanCredentialValue(
     process.env.RAZORPAY_KEY_SECRET ||
-    process.env.RAZORPAY_SECRET ||
-    process.env.RAZORPAY_API_SECRET ||
-    ''
-  ).trim();
-  const envWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+      process.env.RAZORPAY_SECRET ||
+      process.env.RAZORPAY_API_SECRET ||
+      ''
+  );
+  const envWebhookSecret = cleanCredentialValue(process.env.RAZORPAY_WEBHOOK_SECRET || '');
 
   if (envKeyId && envKeySecret) {
     return {
@@ -176,10 +247,10 @@ function resolveFromEnvironment(): ActiveRazorpayCredentials {
   return {
     configured: false,
     enabled: false,
-    keyId: '',
+    keyId: envKeyId,
     keySecret: '',
     webhookSecret: '',
-    mode: 'live',
+    mode: envKeyId ? inferRazorpayMode(envKeyId, 'live') : 'live',
     source: 'unconfigured',
     updatedAt: null,
     updatedByEmail: null,
@@ -194,9 +265,9 @@ export async function getActiveRazorpayCredentials(): Promise<ActiveRazorpayCred
     );
     const row = rows?.[0];
     if (row) {
-      const keyId = String(row.key_id || '').trim();
-      const keySecret = String(row.key_secret || '').trim();
-      const webhookSecret = String(row.webhook_secret || '').trim();
+      const keyId = cleanCredentialValue(row.key_id);
+      const keySecret = cleanCredentialValue(row.key_secret);
+      const webhookSecret = cleanCredentialValue(row.webhook_secret);
       const enabled = Boolean(row.enabled);
       return {
         configured: Boolean(enabled && keyId && keySecret),
@@ -233,10 +304,11 @@ export async function saveRazorpayGatewaySettings(
   input: SaveRazorpaySettingsInput
 ): Promise<ActiveRazorpayCredentials & { persistedToDatabase: boolean }> {
   const now = new Date();
-  const cleanKeyId = input.keyId.trim();
-  const cleanKeySecret = input.keySecret.trim();
-  const cleanWebhookSecret = (input.webhookSecret || '').trim();
+  const cleanKeyId = cleanCredentialValue(input.keyId);
+  const cleanKeySecret = cleanCredentialValue(input.keySecret);
+  const cleanWebhookSecret = cleanCredentialValue(input.webhookSecret || '');
   const resolvedMode = inferRazorpayMode(cleanKeyId, input.mode);
+  invalidateRazorpayHealthCache();
 
   memoryOverride = {
     keyId: cleanKeyId,
@@ -309,6 +381,7 @@ export async function saveRazorpayGatewaySettings(
 
 export async function clearRazorpayGatewaySettings(): Promise<ActiveRazorpayCredentials> {
   memoryOverride = null;
+  invalidateRazorpayHealthCache();
   if (isSqlConfigured()) {
     await runSqlQuery('DELETE FROM payment_gateway_settings WHERE provider = $1', ['razorpay']);
   }

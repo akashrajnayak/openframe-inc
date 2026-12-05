@@ -82,9 +82,10 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
 
     const errBody: any = await ordersResp.json().catch(() => ({}));
     const isAuthErr = ordersResp.status === 401;
-    return sendJson(res, isAuthErr ? 401 : 502, {
+    return sendJson(res, isAuthErr ? 422 : 502, {
       ok: false,
       verified: false,
+      authFailed: isAuthErr,
       ordersApiOk: false,
       paymentLinksApiOk,
       mode: testMode,

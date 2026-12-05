@@ -1,4 +1,6 @@
 import {
+  checkRazorpayCredentialsLiveHealth,
+  cleanCredentialValue,
   clearRazorpayGatewaySettings,
   getActiveRazorpayCredentials,
   inferRazorpayMode,
@@ -25,18 +27,26 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
 
   if (req.method === 'GET') {
     const creds = await getActiveRazorpayCredentials();
+    const health = creds.configured
+      ? await checkRazorpayCredentialsLiveHealth(creds)
+      : { authVerified: false, authFailed: false, error: '' };
     return sendJson(res, 200, {
       ok: true,
-      settings: serializeAdminPaymentSettings(creds),
+      settings: {
+        ...serializeAdminPaymentSettings(creds),
+        authVerified: health.authVerified,
+        authFailed: health.authFailed,
+        healthError: health.error || null,
+      },
     });
   }
 
   if (req.method === 'PUT') {
     const body = await readJsonBody(req);
     const { keyId, keySecret, webhookSecret, mode, enabled } = body;
-    const cleanKeyId = typeof keyId === 'string' ? keyId.trim() : '';
-    const submittedKeySecret = typeof keySecret === 'string' ? keySecret.trim() : '';
-    const submittedWebhookSecret = typeof webhookSecret === 'string' ? webhookSecret.trim() : '';
+    const cleanKeyId = typeof keyId === 'string' ? cleanCredentialValue(keyId) : '';
+    const submittedKeySecret = typeof keySecret === 'string' ? cleanCredentialValue(keySecret) : '';
+    const submittedWebhookSecret = typeof webhookSecret === 'string' ? cleanCredentialValue(webhookSecret) : '';
 
     if (!cleanKeyId || cleanKeyId.length > 120 || !RAZORPAY_KEY_ID_PATTERN.test(cleanKeyId)) {
       return sendJson(res, 400, {
@@ -65,6 +75,28 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
       });
     }
 
+    // Verify submitted keys live against Razorpay API before saving when enabled
+    if (enabled !== false) {
+      try {
+        const authBasic = Buffer.from(`${cleanKeyId}:${cleanKeySecret}`).toString('base64');
+        const verifyResp = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authBasic}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (verifyResp.status === 401) {
+          return sendJson(res, 422, {
+            ok: false,
+            authFailed: true,
+            error:
+              'Razorpay rejected these credentials (401 Authentication failed). Please check that your Key ID and Key Secret match from Razorpay Dashboard → Account & Settings → API Keys.',
+          });
+        }
+      } catch {
+        // Transient network issue; allow save and let health check retry
+      }
+    }
+
     const resolvedMode = inferRazorpayMode(cleanKeyId, mode === 'test' ? 'test' : 'live');
     try {
       const saved = await saveRazorpayGatewaySettings({
@@ -86,7 +118,12 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
                 'Vercel serverless functions do not share in-memory keys across routes without a Postgres database. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel → Project Settings → Environment Variables (Production & Preview) and click Redeploy.',
             }
           : {}),
-        settings: serializeAdminPaymentSettings(saved),
+        settings: {
+          ...serializeAdminPaymentSettings(saved),
+          authVerified: enabled !== false,
+          authFailed: false,
+          healthError: null,
+        },
       });
     } catch (err: any) {
       return sendJson(res, 500, {

@@ -492,7 +492,17 @@ export class LmsService {
           limit(100)
         );
         const snap = await getDocs(q);
-        remote = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+        remote = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as any) }) as CourseEnrollment)
+          .filter((item) => {
+            if (!item) return false;
+            const pid = String((item as any).razorpayPaymentId || '').trim();
+            const oid = String((item as any).razorpayOrderId || '').trim();
+            if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
+            if (oid && isFakeRazorpayOrderId(oid)) return false;
+            if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
+            return true;
+          });
       } catch (err) {
         console.warn('Using local enrollment records (remote unavailable):', err);
       }
@@ -530,6 +540,41 @@ export class LmsService {
     }
 
     return Array.from(mergedByCourse.values());
+  }
+
+  public purgeInvalidLocalEnrollment(studentUid: string, courseId: string): void {
+    if (typeof window === 'undefined' || !studentUid || !courseId) return;
+    const targetCourse = courseId.toLowerCase();
+    try {
+      const cacheKey = `openframe_verified_enrollments_v1_${studentUid}`;
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter(
+            (e: any) => String(e?.courseId || '').toLowerCase() !== targetCourse
+          );
+          localStorage.setItem(cacheKey, JSON.stringify(filtered));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      const storeKey = `openframe_enrollments_v1_${studentUid}`;
+      const raw = localStorage.getItem(storeKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const filtered = parsed.filter(
+            (e: any) => String(e?.courseId || '').toLowerCase() !== targetCourse
+          );
+          localStorage.setItem(storeKey, JSON.stringify(filtered));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
   }
 
   public isVerifiedPaidEnrollment(enrollment?: CourseEnrollment | null): boolean {

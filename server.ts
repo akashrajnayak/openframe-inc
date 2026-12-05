@@ -4590,7 +4590,7 @@ Allowed Categories: ${catChoices.join(', ')}`,
   // SUPER ADMIN PAYMENT GATEWAY SETTINGS (RAZORPAY LINKING & TESTING)
   // ------------------------------------------------------------------
   const RAZORPAY_KEY_ID_PATTERN = /^rzp_(live|test)_[a-zA-Z0-9]+$/;
-  const AUTHENTIC_RZP_PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]{14}$/;
+  const AUTHENTIC_RZP_PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]{14,20}$/;
   const FAKE_RZP_ID_PREFIX_PATTERN = /^(pay|order|plink)_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i;
 
   const isAuthenticRazorpayPaymentIdServer = (raw: unknown): boolean => {
@@ -5134,7 +5134,7 @@ Allowed Categories: ${catChoices.join(', ')}`,
         }
       );
       if (rzpResp.status === 401) {
-        return res.status(401).json({
+        return res.status(422).json({
           ok: false,
           authentic: false,
           paid: false,

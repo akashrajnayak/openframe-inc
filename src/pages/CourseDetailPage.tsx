@@ -48,6 +48,7 @@ import { CourseThumbnail } from '../components/common/CourseThumbnail';
 import { GoogleSignInButton } from '../components/common/GoogleSignInButton';
 import { youtubeVideoService, ExtendedYouTubeVideo } from '../services/youtubeVideoService';
 import { useAuth } from '../context/AuthContext';
+import { standaloneMockService } from '../services/standaloneMockService';
 import { compute90PercentCoursePricing, formatInr } from '../utils/pricingEngine';
 
 export const CourseDetailPage: React.FC = () => {
@@ -206,20 +207,24 @@ export const CourseDetailPage: React.FC = () => {
       if (active) setIsBookmarked(bms.some((b) => b.courseId === courseId));
     }).catch(() => {});
 
+    const activeLearnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
+    lmsService.getStudentEnrollments(activeLearnerUid).then((enrs) => {
+      if (active) {
+        setHasPaidEnrollment(
+          enrs.some(
+            (e) =>
+              e.courseId.toLowerCase() === courseId.toLowerCase() &&
+              lmsService.isVerifiedPaidEnrollment(e)
+          )
+        );
+      }
+    }).catch(() => {
+      if (active) setHasPaidEnrollment(false);
+    });
+
     if (currentUser) {
       marketplaceService.getStudentFavorites(currentUser.uid).then((favs) => {
         if (active) setIsFavorite(favs.some((f) => f.courseId === courseId));
-      }).catch(() => {});
-      lmsService.getStudentEnrollments(currentUser.uid).then((enrs) => {
-        if (active) {
-          setHasPaidEnrollment(
-            enrs.some(
-              (e) =>
-                e.courseId.toLowerCase() === courseId.toLowerCase() &&
-                lmsService.isVerifiedPaidEnrollment(e)
-            )
-          );
-        }
       }).catch(() => {});
       lmsService.getCertificatesForStudent(currentUser.uid).then((certs) => {
         if (active) {
@@ -229,7 +234,6 @@ export const CourseDetailPage: React.FC = () => {
       }).catch(() => {});
     } else {
       setIsFavorite(false);
-      setHasPaidEnrollment(false);
       setEarnedCert(null);
     }
     return () => {

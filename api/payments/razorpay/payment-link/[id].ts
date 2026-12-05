@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import {
   getActiveRazorpayCredentials,
+  isAuthenticRazorpayPaymentIdServer,
   RAZORPAY_PLINK_ID_PATTERN,
   sendJson,
   verifyFirebaseBearerToken,
@@ -40,22 +41,27 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
     );
     const data: any = await rzpResp.json().catch(() => null);
     if (!rzpResp.ok || !data?.id) {
-      return sendJson(res, rzpResp.status || 502, {
+      return sendJson(res, rzpResp.status === 401 ? 422 : rzpResp.status || 502, {
         ok: false,
         paid: false,
+        authFailed: rzpResp.status === 401,
         error: data?.error?.description || 'Unable to verify Razorpay payment link status.',
       });
     }
 
-    const isPaid = String(data.status || '').toLowerCase() === 'paid';
+    const linkStatusPaid = String(data.status || '').toLowerCase() === 'paid';
     const paymentsList = Array.isArray(data.payments) ? data.payments : [];
     const capturedPayment =
-      paymentsList.find((p: any) => p?.status === 'captured' || p?.payment_id) ||
-      paymentsList[0] ||
+      paymentsList.find(
+        (p: any) =>
+          (String(p?.status || '').toLowerCase() === 'captured' ||
+            String(p?.status || '').toLowerCase() === 'authorized') &&
+          isAuthenticRazorpayPaymentIdServer(p?.payment_id)
+      ) ||
+      paymentsList.find((p: any) => isAuthenticRazorpayPaymentIdServer(p?.payment_id)) ||
       null;
-    const paymentId = String(
-      capturedPayment?.payment_id || (isPaid ? `pay_${linkId.replace(/^plink_/, '')}` : '')
-    );
+    const paymentId = capturedPayment?.payment_id ? String(capturedPayment.payment_id).trim() : '';
+    const isPaid = Boolean(linkStatusPaid && isAuthenticRazorpayPaymentIdServer(paymentId));
     const orderId = String(data.order_id || linkId);
     const verifiedAt = new Date().toISOString();
 

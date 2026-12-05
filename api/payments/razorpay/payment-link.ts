@@ -96,7 +96,7 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
     const data: any = await rzpResp.json().catch(() => null);
     if (!rzpResp.ok || !data?.id || !data?.short_url) {
       const isAuthError = rzpResp.status === 401;
-      return sendJson(res, rzpResp.status || 502, {
+      return sendJson(res, isAuthError ? 422 : rzpResp.status || 502, {
         ok: false,
         authFailed: isAuthError,
         error: isAuthError
