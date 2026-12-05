@@ -328,12 +328,17 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
         ).catch(() => {});
       }
 
+      const hasVercelWarning =
+        typeof data.persistenceWarning === 'string' && data.persistenceWarning.trim().length > 0;
       showToast(
-        enabled
+        hasVercelWarning
+          ? 'Keys verified with Razorpay! Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel → Environment Variables (Production) and Redeploy so checkout stays active.'
+          : enabled
           ? firestoreSynced
             ? `Razorpay ${resolvedMode.toUpperCase()} API updated and linked live.`
             : `Razorpay ${resolvedMode.toUpperCase()} API updated on live checkout server.`
-          : 'Razorpay credentials saved (checkout currently paused).'
+          : 'Razorpay credentials saved (checkout currently paused).',
+        hasVercelWarning ? 'error' : 'success'
       );
     } catch (err: any) {
       showToast(err?.message || 'Unable to update Razorpay API settings.', 'error');

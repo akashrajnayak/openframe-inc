@@ -116,7 +116,7 @@ export const AdminSidebar: React.FC<SidebarProps> = ({
     {
       groupName: 'Academic & Education',
       items: [
-        { key: 'course_approvals', label: 'Course Approval & Certs', icon: Award, countKey: 'pending_course_approvals', badgeColor: 'bg-amber-500' },
+        { key: 'course_approvals', label: 'Course Access & Certs', icon: Award, countKey: 'pending_course_approvals', badgeColor: 'bg-amber-500' },
         { key: 'students', label: '6. Student Management', icon: GraduationCap, countKey: 'students', badgeColor: 'bg-emerald-500' },
         { key: 'teachers', label: '7. Teacher Management', icon: School, countKey: 'teachers' },
         { key: 'courses', label: '14. Course Management', icon: BookOpen, countKey: 'courses' },

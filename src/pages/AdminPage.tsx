@@ -43,7 +43,9 @@ import { AdminSidebar, AdminModuleKey } from '../components/admin/AdminSidebar';
 import { AdminTopNav } from '../components/admin/AdminTopNav';
 import { PaymentSettings } from '../components/admin/PaymentSettings';
 import { AdminLoginPage } from './AdminLoginPage';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
+  db,
   getAllAdminUsers,
   updateAdminUserRole,
   toggleAdminUserActive,
@@ -89,7 +91,9 @@ import {
   CorporateDocument,
   MarketplaceCourse,
   MarketplaceCourseStatus,
-  MarketplacePricingTier
+  MarketplacePricingTier,
+  CourseEnrollment,
+  LmsNotification,
 } from '../types';
 import { OFFICIAL_PRICING_PLANS, OFFICIAL_BROCHURES } from '../data/educationData';
 import {
@@ -202,6 +206,9 @@ export const AdminPage: React.FC = () => {
   const [mpTotalAvailable, setMpTotalAvailable] = useState<number | null>(null);
   const [lmsTelemetry, setLmsTelemetry] = useState<AdminLmsTelemetry | undefined>(undefined);
   const [pendingCourseApprovalsCount, setPendingCourseApprovalsCount] = useState<number>(0);
+  const [pendingCertCount, setPendingCertCount] = useState<number>(0);
+  const [pendingAccessRequests, setPendingAccessRequests] = useState<CourseEnrollment[]>([]);
+  const [liveAdminNotifs, setLiveAdminNotifs] = useState<LmsNotification[]>([]);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
@@ -319,17 +326,22 @@ export const AdminPage: React.FC = () => {
 
   const refreshMarketplaceCount = async () => {
     try {
-      const [c, an, tel, approvalQueue] = await Promise.all([
+      const [c, an, tel, approvalQueue, accessQueue, adminNotifs] = await Promise.all([
         marketplaceService.getLiveMarketplaceCounters(true),
         lmsService.getLmsAnalytics().catch(() => null),
         lmsService.getSystemTelemetry().catch(() => null),
         lmsService.getCourseApprovalQueue().catch(() => null),
+        lmsService.getCourseAccessRequests().catch(() => null),
+        lmsService.getAdminNotifications(currentUser?.email || undefined).catch(() => []),
       ]);
-      if (approvalQueue) {
-        setPendingCourseApprovalsCount(
-          approvalQueue.counts.pending + approvalQueue.counts.readyToApprove
-        );
-      }
+      const certPending = approvalQueue
+        ? approvalQueue.counts.pending + approvalQueue.counts.readyToApprove
+        : 0;
+      const accessPendingList = accessQueue?.pending || [];
+      setPendingCertCount(certPending);
+      setPendingAccessRequests(accessPendingList);
+      setLiveAdminNotifs(adminNotifs || []);
+      setPendingCourseApprovalsCount(certPending + accessPendingList.length);
       setMpTotalAvailable(c.totalCoursesAvailable);
       setLmsTelemetry({
         totalCatalogCourses: c.totalCoursesAvailable,
@@ -352,8 +364,33 @@ export const AdminPage: React.FC = () => {
     refreshMarketplaceCount();
   }, []);
 
+  // Real-time Firestore listener for incoming student Course Access Requests
   useEffect(() => {
-    if (activeModule === 'courses') {
+    if (!isAdminSession || !currentUser) return;
+    const enrollmentsQ = query(collection(db, 'course_enrollments'), limit(150));
+    const unsubscribe = onSnapshot(
+      enrollmentsQ,
+      (snap) => {
+        const all = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
+        const pending = all
+          .filter((e) => lmsService.isPendingCourseAccessRequest(e))
+          .sort((a, b) =>
+            String(b.accessRequestedAt || b.updatedAt || b.enrolledAt || '').localeCompare(
+              String(a.accessRequestedAt || a.updatedAt || a.enrolledAt || '')
+            )
+          );
+        setPendingAccessRequests(pending);
+        setPendingCourseApprovalsCount(pending.length + pendingCertCount);
+      },
+      () => {
+        // non-blocking if permissions not yet established
+      }
+    );
+    return () => unsubscribe();
+  }, [isAdminSession, currentUser, pendingCertCount]);
+
+  useEffect(() => {
+    if (activeModule === 'courses' || activeModule === 'course_approvals') {
       refreshMarketplaceCount();
     }
   }, [activeModule]);
@@ -685,17 +722,50 @@ export const AdminPage: React.FC = () => {
     hopenestVolunteers
   ]);
 
-  // Notifications feed for top nav
+  // Notifications feed for top nav (live Firestore Course Access Requests first)
   const recentNotifications = useMemo(() => {
-    return recentSubmissions.slice(0, 5).map((s) => ({
+    const accessAlerts = pendingAccessRequests.slice(0, 10).map((req) => ({
+      id: `access_req_${req.id}`,
+      type: 'Course Access Request',
+      title: `Requested "${req.courseTitle || req.courseId}"${
+        req.feeAmount ? ` (₹${req.feeAmount.toLocaleString('en-IN')})` : ''
+      }${req.mobileNumber ? ` · ${req.mobileNumber}` : ''}`,
+      sender: req.studentName || req.studentEmail || 'Student Learner',
+      time: req.accessRequestedAt || req.enrolledAt
+        ? new Date(req.accessRequestedAt || req.enrolledAt).toLocaleDateString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+          })
+        : 'New',
+      moduleKey: 'course_approvals' as AdminModuleKey,
+    }));
+
+    const firestoreAlerts = liveAdminNotifs
+      .filter((n) => n.type === 'course_access_request')
+      .slice(0, 5)
+      .map((n) => ({
+        id: `fs_notif_${n.id}`,
+        type: 'Course Access Request',
+        title: n.message || n.title,
+        sender: n.title || 'Course Access Alert',
+        time: n.createdAt
+          ? new Date(n.createdAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+          : 'Recent',
+        moduleKey: 'course_approvals' as AdminModuleKey,
+      }));
+
+    const submissionAlerts = recentSubmissions.slice(0, 5).map((s) => ({
       id: s.id,
       type: s.moduleTitle,
       title: s.details || 'New submission logged',
       sender: s.name,
       time: s.date,
-      moduleKey: s.moduleKey
+      moduleKey: s.moduleKey,
     }));
-  }, [recentSubmissions]);
+
+    const merged = [...accessAlerts, ...(accessAlerts.length === 0 ? firestoreAlerts : []), ...submissionAlerts];
+    return merged.slice(0, 12);
+  }, [pendingAccessRequests, liveAdminNotifs, recentSubmissions]);
 
   // Update record status & notes across collections
   const handleUpdateRecordStatus = async (
@@ -1014,6 +1084,7 @@ export const AdminPage: React.FC = () => {
           isSuperAdmin={isSuperAdmin}
           onLogout={() => logout().then(() => navigate('/admin/login'))}
           recentNotifications={recentNotifications}
+          urgentCount={pendingAccessRequests.length}
           searchTerm={searchTerm}
           onSearchChange={setSearchTerm}
         />

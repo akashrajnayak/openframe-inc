@@ -63,6 +63,7 @@ export const CourseDetailPage: React.FC = () => {
   const [isFavUpdating, setIsFavUpdating] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [hasPaidEnrollment, setHasPaidEnrollment] = useState(false);
+  const [hasPendingAccessRequest, setHasPendingAccessRequest] = useState(false);
   const [earnedCert, setEarnedCert] = useState<IssuedCertificate | null>(null);
   const [relatedCourses, setRelatedCourses] = useState<MarketplaceCourse[]>([]);
 
@@ -208,18 +209,20 @@ export const CourseDetailPage: React.FC = () => {
     }).catch(() => {});
 
     const activeLearnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-    lmsService.getStudentEnrollments(activeLearnerUid).then((enrs) => {
+    lmsService.getStudentEnrollments(activeLearnerUid, currentUser?.email || undefined).then((enrs) => {
       if (active) {
-        setHasPaidEnrollment(
-          enrs.some(
-            (e) =>
-              e.courseId.toLowerCase() === courseId.toLowerCase() &&
-              lmsService.isVerifiedPaidEnrollment(e)
-          )
+        const courseMatches = enrs.filter((e) => e.courseId.toLowerCase() === courseId.toLowerCase());
+        const verified = courseMatches.some((e) => lmsService.isVerifiedPaidEnrollment(e));
+        setHasPaidEnrollment(verified);
+        setHasPendingAccessRequest(
+          !verified && courseMatches.some((e) => lmsService.isPendingCourseAccessRequest(e))
         );
       }
     }).catch(() => {
-      if (active) setHasPaidEnrollment(false);
+      if (active) {
+        setHasPaidEnrollment(false);
+        setHasPendingAccessRequest(false);
+      }
     });
 
     if (currentUser) {
@@ -239,7 +242,7 @@ export const CourseDetailPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [currentUser?.uid, courseId]);
+  }, [currentUser?.uid, currentUser?.email, courseId]);
 
   const handleToggleMyLearning = async () => {
     if (!course) return;
@@ -863,7 +866,7 @@ export const CourseDetailPage: React.FC = () => {
                 </span>
               </div>
 
-              {/* Fee & Verified Razorpay Checkout Card */}
+              {/* Fee & Contact Admin for Course Access Card */}
               {(() => {
                 const pricing = compute90PercentCoursePricing({
                   id: course.id,
@@ -874,11 +877,11 @@ export const CourseDetailPage: React.FC = () => {
                   existingPrice: course.price,
                 });
                 return (
-                  <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-50/80 to-blue-50/70 border border-emerald-200/80 space-y-2">
+                  <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-50/80 to-amber-50/60 border border-emerald-200/80 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-[#123D32] font-bold">
                       <span className="inline-flex items-center space-x-1.5">
                         <ShieldCheck className="w-3.5 h-3.5 text-[#123D32]" />
-                        <span>90% OpenFrame Grant · Razorpay Checkout</span>
+                        <span>90% OpenFrame Grant · Contact Admin Access</span>
                       </span>
                       <span className="text-emerald-800">{pricing.bandLabel}</span>
                     </div>
@@ -894,7 +897,7 @@ export const CourseDetailPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 leading-relaxed pt-0.5">
-                      One-time subsidized course fee via Razorpay (UPI, Cards, NetBanking &amp; Wallets). Includes full structured modules, curated lectures, Quinn AI tutor, verification test (&ge;70%), and Admin certification approval.
+                      Request access &amp; contact OpenFrame Admin directly to unlock all structured modules, curated lectures, Quinn AI tutor, verification test (&ge;70%), and Admin certification approval.
                     </p>
                     {(course.board || course.gradeLevel) && (
                       <div className="pt-1 text-[11px] font-medium text-[#14213D]">
@@ -905,28 +908,36 @@ export const CourseDetailPage: React.FC = () => {
                 );
               })()}
 
-              {/* Razorpay Checkout -> Open Learning Workspace Action Buttons */}
+              {/* Contact Admin for Course Access -> Open Learning Workspace Action Buttons */}
               <div className="space-y-2.5 pt-1">
                 {!hasPaidEnrollment ? (
                   <>
-                    {/* Step 1: Razorpay Checkout */}
+                    {/* Step 1: Contact Admin for Course Access */}
                     <button
                       type="button"
                       onClick={() => setIsRegModalOpen(true)}
-                      className="w-full py-3.5 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center flex items-center justify-center space-x-2 transition-all shadow-md cursor-pointer"
+                      className={`w-full py-3.5 px-4 rounded-xl font-bold text-xs text-center flex items-center justify-center space-x-2 transition-all shadow-md cursor-pointer ${
+                        hasPendingAccessRequest
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-[#123D32] hover:bg-[#0D2E25] text-white'
+                      }`}
                     >
-                      <GraduationCap className="w-4 h-4 text-emerald-300" />
-                      <span>1. Pay via Razorpay &amp; Unlock Course Workspace</span>
+                      <GraduationCap className="w-4 h-4 text-emerald-200" />
+                      <span>
+                        {hasPendingAccessRequest
+                          ? 'Access Request Pending — Contact Admin / Check Status'
+                          : '1. Contact Admin for Course Access'}
+                      </span>
                     </button>
 
-                    {/* Step 2: Admin Certification Approval */}
+                    {/* Step 2: Admin Unlocks Course & Certification */}
                     <button
                       type="button"
                       onClick={() => setIsRegModalOpen(true)}
                       className="w-full py-2.5 px-4 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-950 font-bold text-xs text-center flex items-center justify-center space-x-1.5 transition-colors cursor-pointer"
                     >
                       <Award className="w-3.5 h-3.5 text-amber-700" />
-                      <span>2. Complete Course &rarr; Admin Certification Approval</span>
+                      <span>2. Admin Unlocks Course &rarr; Complete &amp; Earn Certificate</span>
                     </button>
                   </>
                 ) : (
@@ -1188,7 +1199,13 @@ export const CourseDetailPage: React.FC = () => {
         course={course}
         onEnrolled={() => {
           setHasPaidEnrollment(true);
-          setToastMessage('Enrollment confirmed! Your course workspace is unlocked — complete your modules and submit for Admin Certification Approval.');
+          setHasPendingAccessRequest(false);
+          setToastMessage('Course access approved! Your course workspace is now unlocked.');
+          setTimeout(() => setToastMessage(null), 5000);
+        }}
+        onAccessRequested={() => {
+          setHasPendingAccessRequest(true);
+          setToastMessage('Course access request sent to Admin! Once approved, your course unlocks automatically.');
           setTimeout(() => setToastMessage(null), 5000);
         }}
       />

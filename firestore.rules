@@ -413,8 +413,20 @@ service cloud.firestore {
     }
 
     match /course_enrollments/{id} {
-      allow get: if isValidId(id) && (isLmsEducatorOrAdmin() || (isSignedIn() && (resource.data.studentId == request.auth.uid || isLinkedParent(resource.data.studentId))));
-      allow list: if isLmsEducatorOrAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow get: if isValidId(id) && (
+        isLmsEducatorOrAdmin() ||
+        (isSignedIn() && (
+          resource.data.studentId == request.auth.uid ||
+          (request.auth.token.email_verified == true && resource.data.studentEmail == request.auth.token.email) ||
+          isLinkedParent(resource.data.studentId)
+        ))
+      );
+      allow list: if isLmsEducatorOrAdmin() || (
+        isSignedIn() && (
+          resource.data.studentId == request.auth.uid ||
+          (request.auth.token.email_verified == true && resource.data.studentEmail == request.auth.token.email)
+        )
+      );
       allow create: if isValidId(id) && isSignedIn() &&
         (incoming().studentId == request.auth.uid || isLmsEducatorOrAdmin()) &&
         incoming().courseId is string && incoming().courseId.size() <= 128 &&
@@ -426,10 +438,13 @@ service cloud.firestore {
         (!('mobileNumber' in incoming()) || (incoming().mobileNumber is string && incoming().mobileNumber.size() <= 20)) &&
         (!('alternativeMobileNumber' in incoming()) || (incoming().alternativeMobileNumber is string && incoming().alternativeMobileNumber.size() <= 20)) &&
         (!('state' in incoming()) || (incoming().state is string && incoming().state.size() <= 80)) &&
+        (!('accessRequestNote' in incoming()) || (incoming().accessRequestNote is string && incoming().accessRequestNote.size() <= 500)) &&
         (isLmsEducatorOrAdmin() || (
           !('adminApprovedBy' in incoming()) &&
           !('adminApprovedAt' in incoming()) &&
           !('adminReviewNote' in incoming()) &&
+          incoming().status in ['Submitted', 'Pending Verification', 'Pending Payment', 'Payment Completed'] &&
+          (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['Pending', 'Paid']) &&
           (!('certificateApprovalStatus' in incoming()) || incoming().certificateApprovalStatus in ['Not Requested', 'Pending Admin Approval'])
         )) &&
         (!('paymentStatus' in incoming()) || incoming().paymentStatus != 'Paid' || isSuperAdmin() || (
@@ -441,7 +456,8 @@ service cloud.firestore {
         isSuperAdmin() ||
         (
           isLmsEducatorOrAdmin() &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus', 'feeAmount', 'razorpayOrderId', 'razorpayPaymentId', 'verifiedServerSide']) &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['feeAmount', 'razorpayOrderId', 'razorpayPaymentId', 'verifiedServerSide']) &&
+          (!('paymentStatus' in incoming()) || incoming().paymentStatus in ['Pending', 'Complimentary', 'Scholarship'] || incoming().paymentStatus == existing().paymentStatus) &&
           incoming().studentId == existing().studentId &&
           incoming().courseId == existing().courseId &&
           (!('certificateApprovalStatus' in incoming()) || incoming().certificateApprovalStatus in ['Not Requested', 'Pending Admin Approval', 'Approved', 'Revision Requested', 'Revoked']) &&
@@ -450,7 +466,7 @@ service cloud.firestore {
         (
           isSignedIn() &&
           existing().studentId == request.auth.uid &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus', 'feeAmount', 'razorpayOrderId', 'razorpayPaymentId', 'verifiedServerSide', 'adminApprovedBy', 'adminApprovedAt', 'adminReviewNote']) &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['status', 'paymentStatus', 'feeAmount', 'razorpayOrderId', 'razorpayPaymentId', 'verifiedServerSide', 'adminApprovedBy', 'adminApprovedAt', 'adminReviewNote', 'accessGrantMethod']) &&
           (!('certificateApprovalStatus' in incoming()) || incoming().certificateApprovalStatus in ['Not Requested', 'Pending Admin Approval'] || ('certificateApprovalStatus' in existing() && incoming().certificateApprovalStatus == existing().certificateApprovalStatus)) &&
           incoming().studentId == existing().studentId &&
           incoming().courseId == existing().courseId &&
@@ -460,7 +476,8 @@ service cloud.firestore {
           (!('pincode' in incoming()) || (incoming().pincode is string && incoming().pincode.size() <= 12)) &&
           (!('mobileNumber' in incoming()) || (incoming().mobileNumber is string && incoming().mobileNumber.size() <= 20)) &&
           (!('alternativeMobileNumber' in incoming()) || (incoming().alternativeMobileNumber is string && incoming().alternativeMobileNumber.size() <= 20)) &&
-          (!('state' in incoming()) || (incoming().state is string && incoming().state.size() <= 80))
+          (!('state' in incoming()) || (incoming().state is string && incoming().state.size() <= 80)) &&
+          (!('accessRequestNote' in incoming()) || (incoming().accessRequestNote is string && incoming().accessRequestNote.size() <= 500))
         )
       );
       allow delete: if isValidId(id) && isSuperAdmin();

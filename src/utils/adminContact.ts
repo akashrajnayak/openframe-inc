@@ -21,11 +21,16 @@ export interface StudentCertificateContactContext {
   courseTitle?: string;
   courseId?: string;
   certificateId?: string;
+  feeAmountInr?: number;
+  note?: string;
 }
 
 const DEFAULT_ADMIN_PHONE = '+91-6362163070';
 const DEFAULT_ADMIN_WHATSAPP = '916362163070';
 const DEFAULT_ADMIN_EMAIL = 'contact@openframeitsolutions.com';
+
+export const ADMIN_CONTACT_PHONE_DISPLAY = DEFAULT_ADMIN_PHONE;
+export const ADMIN_CONTACT_TEL_HREF = `tel:+${DEFAULT_ADMIN_WHATSAPP}`;
 
 export function getAdminContactInfo(): AdminContactInfo {
   const settings = storageService.getSiteSettings();
@@ -65,6 +70,31 @@ export function buildCertificateRequestMessage(ctx: StudentCertificateContactCon
   return lines.join('\n');
 }
 
+export function buildCourseAccessRequestMessage(ctx: StudentCertificateContactContext): string {
+  const lines = [
+    'Hello OpenFrame Admin,',
+    'I would like to request Course Access approval for the following course:',
+    '',
+    ctx.courseTitle ? `Course: ${ctx.courseTitle}` : null,
+    ctx.courseId ? `Course ID: ${ctx.courseId}` : null,
+    typeof ctx.feeAmountInr === 'number' && ctx.feeAmountInr > 0
+      ? `Course Fee (90% Grant): ₹${Math.round(ctx.feeAmountInr).toLocaleString('en-IN')}`
+      : null,
+    ctx.studentName ? `Student Name: ${ctx.studentName}` : null,
+    ctx.studentEmail ? `Google / Account Email: ${ctx.studentEmail}` : null,
+    ctx.mobileNumber ? `Mobile Number: ${ctx.mobileNumber}` : null,
+    ctx.registrationNumber ? `Student Registration ID: ${ctx.registrationNumber}` : null,
+    ctx.studentIdNumber ? `Institution / Student ID: ${ctx.studentIdNumber}` : null,
+    ctx.address ? `Address: ${ctx.address}` : null,
+    ctx.state ? `State: ${ctx.state}${ctx.pincode ? ` - ${ctx.pincode}` : ''}` : null,
+    ctx.note ? `Note / Reference: ${ctx.note}` : null,
+    '',
+    'Please approve my course access in the OpenFrame Admin Console so I can start learning. Thank you!',
+  ].filter((line): line is string => line !== null);
+
+  return lines.join('\n');
+}
+
 export function buildAdminWhatsAppUrl(ctx: StudentCertificateContactContext): string {
   const info = getAdminContactInfo();
   const text = encodeURIComponent(buildCertificateRequestMessage(ctx));
@@ -79,5 +109,22 @@ export function buildAdminEmailUrl(ctx: StudentCertificateContactContext): strin
     }`
   );
   const body = encodeURIComponent(buildCertificateRequestMessage(ctx));
+  return `mailto:${info.email}?subject=${subject}&body=${body}`;
+}
+
+export function buildAdminAccessWhatsAppUrl(ctx: StudentCertificateContactContext): string {
+  const info = getAdminContactInfo();
+  const text = encodeURIComponent(buildCourseAccessRequestMessage(ctx));
+  return `https://wa.me/${info.whatsappDigits}?text=${text}`;
+}
+
+export function buildAdminAccessEmailUrl(ctx: StudentCertificateContactContext): string {
+  const info = getAdminContactInfo();
+  const subject = encodeURIComponent(
+    `Course Access Request: ${ctx.courseTitle || 'OpenFrame Course'} — ${ctx.studentName || 'Student'}${
+      ctx.registrationNumber ? ` (${ctx.registrationNumber})` : ''
+    }`
+  );
+  const body = encodeURIComponent(buildCourseAccessRequestMessage(ctx));
   return `mailto:${info.email}?subject=${subject}&body=${body}`;
 }

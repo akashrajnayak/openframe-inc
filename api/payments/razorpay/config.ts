@@ -20,13 +20,11 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
   const effectiveConfigured = Boolean(creds.configured && !health.authFailed);
 
   let unconfiguredNote =
-    'Razorpay credentials not configured. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel → Settings → Environment Variables (Production) and Redeploy.';
+    'Razorpay credentials not detected on Vercel Production. Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in Vercel → Project Settings → Environment Variables (check Production), save, and click Redeploy.';
   if (diag.hasKeyId && !diag.hasKeySecret) {
-    unconfiguredNote =
-      'RAZORPAY_KEY_ID is set, but RAZORPAY_KEY_SECRET is missing in Vercel Environment Variables. Add RAZORPAY_KEY_SECRET and Redeploy.';
+    unconfiguredNote = `Found ${diag.keyIdEnvName || 'RAZORPAY_KEY_ID'}, but RAZORPAY_KEY_SECRET is missing in Vercel Environment Variables (Production). Add RAZORPAY_KEY_SECRET and click Redeploy.`;
   } else if (!diag.hasKeyId && diag.hasKeySecret) {
-    unconfiguredNote =
-      'RAZORPAY_KEY_SECRET is set, but RAZORPAY_KEY_ID is missing in Vercel Environment Variables. Add RAZORPAY_KEY_ID and Redeploy.';
+    unconfiguredNote = `Found ${diag.keySecretEnvName || 'RAZORPAY_KEY_SECRET'}, but RAZORPAY_KEY_ID is missing in Vercel Environment Variables (Production). Add RAZORPAY_KEY_ID and click Redeploy.`;
   }
 
   return sendJson(res, 200, {
@@ -40,6 +38,8 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
     keyIdPrefix: creds.keyId ? creds.keyId.slice(0, 14) : null,
     mode: creds.mode,
     source: creds.source,
+    hasDatabase: diag.hasDatabase,
+    detectedEnvNames: diag.detectedEnvNames,
     currency: 'INR',
     note: health.authFailed
       ? health.error

@@ -37,6 +37,7 @@ import {
   Mic,
   MicOff,
   KeyRound,
+  RefreshCw,
 } from 'lucide-react';
 import { useRouter } from '../router/RouterContext';
 import { useAuth } from '../context/AuthContext';
@@ -77,7 +78,8 @@ import {
   IssuedCertificate,
   QuinnPerformanceAnalysis,
   CertificateEligibilityStatus,
-  StudentLessonNote
+  StudentLessonNote,
+  CourseEnrollment
 } from '../types';
 
 const QUINN_15_CAPABILITIES: Array<{ mode: string; label: string; prompt: string }> = [
@@ -146,6 +148,7 @@ export const CourseLearningPage: React.FC = () => {
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [requiresEnrollment, setRequiresEnrollment] = useState(false);
+  const [pendingAccessRequest, setPendingAccessRequest] = useState<CourseEnrollment | null>(null);
   const [adminPreviewOverride, setAdminPreviewOverride] = useState(false);
   const [enrollModalOpen, setEnrollModalOpen] = useState(false);
   const [keyPromptOpen, setKeyPromptOpen] = useState(false);
@@ -344,21 +347,31 @@ export const CourseLearningPage: React.FC = () => {
       const effectiveCourseFee = found.price > 0 ? Math.round(found.price) : 300;
       const effectiveStudentUid = studentId || standaloneMockService.getActiveLearner().uid;
       if (effectiveCourseFee > 0 && !adminPreviewOverride) {
-        const existingEnrollments = await lmsService.getStudentEnrollments(effectiveStudentUid);
+        const existingEnrollments = await lmsService.getStudentEnrollments(
+          effectiveStudentUid,
+          studentEmail || undefined
+        );
         const paidMatch = existingEnrollments.find(
           (en) =>
             en.courseId.toLowerCase() === found.id.toLowerCase() &&
             lmsService.isVerifiedPaidEnrollment(en)
         );
+        const pendingMatch =
+          existingEnrollments.find(
+            (en) =>
+              en.courseId.toLowerCase() === found.id.toLowerCase() &&
+              lmsService.isPendingCourseAccessRequest(en)
+          ) || null;
         if (!paidMatch) {
           if (active) {
+            setPendingAccessRequest(pendingMatch);
             setRequiresEnrollment(true);
-            setEnrollModalOpen(true);
+            setEnrollModalOpen(!pendingMatch);
             setLoading(false);
           }
           return;
         }
-        if (paidMatch.paymentStatus === 'Paid') {
+        if (paidMatch.paymentStatus === 'Paid' && !lmsService.isAdminApprovedCourseAccess(paidMatch)) {
           const pid = String((paidMatch as any).razorpayPaymentId || '').trim();
           const liveCheck = isAuthenticRazorpayPaymentId(pid)
             ? await verifyRazorpayPaymentLive(pid)
@@ -366,6 +379,7 @@ export const CourseLearningPage: React.FC = () => {
           if (!active) return;
           if (liveCheck.ok && !liveCheck.authentic) {
             lmsService.purgeInvalidLocalEnrollment(effectiveStudentUid, found.id);
+            setPendingAccessRequest(pendingMatch);
             setRequiresEnrollment(true);
             setEnrollModalOpen(true);
             setLoading(false);
@@ -374,7 +388,10 @@ export const CourseLearningPage: React.FC = () => {
         }
         verifiedPaymentStatus = paidMatch.paymentStatus as 'Paid' | 'Complimentary' | 'Scholarship';
       }
-      if (active) setRequiresEnrollment(false);
+      if (active) {
+        setPendingAccessRequest(null);
+        setRequiresEnrollment(false);
+      }
 
       // Load pre-assigned videos / Quinn AI recommendations once enrollment is confirmed
       const preAssigned =
@@ -1230,18 +1247,39 @@ export const CourseLearningPage: React.FC = () => {
   }
 
   if (requiresEnrollment) {
+    const gatePricing = compute90PercentCoursePricing({
+      id: course.id,
+      title: course.title,
+      category: course.category,
+      level: course.level,
+      existingPrice: course.price,
+    });
     return (
       <div className="min-h-screen bg-[#FAF7F2] flex flex-col items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-white border border-slate-200 rounded-2xl p-7 shadow-lg text-left space-y-5">
-          {/* 2-Step Banner: Step 1 Enroll -> Step 2 Complete & Submit for Admin Approval */}
+        <div className="max-w-xl w-full bg-white border border-slate-200 rounded-2xl p-7 shadow-lg text-left space-y-5">
+          {/* 2-Step Banner: Step 1 Request & Contact Admin -> Step 2 Admin Unlocks Course */}
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div className="rounded-xl bg-[#123D32] text-white px-3 py-2 font-bold flex items-center gap-2">
-              <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">1</span>
-              <span>Pay via Razorpay &amp; Enroll</span>
+              <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">
+                {pendingAccessRequest ? '✓' : '1'}
+              </span>
+              <span>Request &amp; Contact Admin</span>
             </div>
-            <div className="rounded-xl bg-slate-100 text-slate-600 px-3 py-2 font-semibold flex items-center gap-2">
-              <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 flex items-center justify-center shrink-0">2</span>
-              <span>Access &amp; Certification</span>
+            <div
+              className={`rounded-xl px-3 py-2 font-semibold flex items-center gap-2 ${
+                pendingAccessRequest
+                  ? 'bg-amber-100 text-amber-950 font-bold'
+                  : 'bg-slate-100 text-slate-600'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                  pendingAccessRequest ? 'bg-amber-600 text-white' : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                2
+              </span>
+              <span>Admin Unlocks Course</span>
             </div>
           </div>
 
@@ -1251,53 +1289,74 @@ export const CourseLearningPage: React.FC = () => {
             </div>
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#123D32]">
-                Step 1: Complete Razorpay Checkout to Unlock Course
+                {pendingAccessRequest
+                  ? 'Access Request Sent · Pending Admin Approval'
+                  : 'Contact Admin for Course Access'}
               </div>
               <h1 className="text-lg font-bold text-[#18221F]">{course.title}</h1>
             </div>
           </div>
 
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Complete verified Razorpay checkout for <strong>{course.title}</strong> ({course.id}) to unlock all{' '}
-            <strong>{modules.length} modules</strong>, curated lectures, Quinn AI mentorship, verification quiz, practical projects, and Admin certification review.
-          </p>
-
-          {(() => {
-            const gatePricing = compute90PercentCoursePricing({
-              id: course.id,
-              title: course.title,
-              category: course.category,
-              level: course.level,
-              existingPrice: course.price,
-            });
-            return (
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs">
-                <div>
-                  <div className="font-semibold text-slate-900">{course.category} · {course.level}</div>
-                  <div className="text-slate-500 mt-0.5">{course.duration} · {course.language || 'English'}</div>
-                </div>
-                <div className="text-right tabular-nums">
-                  <div className="text-base font-extrabold text-[#123D32]">
-                    {formatInr(gatePricing.finalPriceInr)}
-                  </div>
-                  <div className="text-[11px] text-emerald-700 font-semibold">
-                    90% Off · Razorpay Verified
-                  </div>
-                </div>
+          {pendingAccessRequest ? (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2 font-bold text-amber-950">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>Course Access Request Pending Admin Approval</span>
               </div>
-            );
-          })()}
+              <p className="text-amber-900 leading-relaxed">
+                Admin has been notified of your request (Ref:{' '}
+                <strong className="font-mono">{pendingAccessRequest.registrationNumber}</strong>). Reach out to Admin below for quick activation, then click <strong>Check If Approved</strong> to unlock your workspace immediately.
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceNonce((n) => n + 1)}
+                  className="px-4 py-2 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Check If Approved</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnrollModalOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-amber-300 text-amber-950 text-xs font-semibold cursor-pointer"
+                >
+                  View Request Details
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Request course access for <strong>{course.title}</strong> ({course.id}) to notify OpenFrame Admin and unlock all{' '}
+              <strong>{modules.length} modules</strong>, curated lectures, Quinn AI mentorship, verification quiz, practical projects, and official certification.
+            </p>
+          )}
+
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs">
+            <div>
+              <div className="font-semibold text-slate-900">{course.category} · {course.level}</div>
+              <div className="text-slate-500 mt-0.5">{course.duration} · {course.language || 'English'}</div>
+            </div>
+            <div className="text-right tabular-nums">
+              <div className="text-base font-extrabold text-[#123D32]">
+                {formatInr(gatePricing.finalPriceInr)}
+              </div>
+              <div className="text-[11px] text-emerald-700 font-semibold">
+                90% Off · Direct Admin Approval
+              </div>
+            </div>
+          </div>
 
           {!currentUser && (
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
               <div className="text-xs font-semibold text-slate-800">
-                Sign in with Google to save your Razorpay receipt &amp; course progress
+                Sign in with Google so Admin approval unlocks this course automatically
               </div>
               <GoogleSignInButton
                 role="student"
-                label="Continue with Google to Enroll"
+                label="Continue with Google"
                 variant="dark"
-                onSuccess={() => setEnrollModalOpen(true)}
+                onSuccess={() => setWorkspaceNonce((n) => n + 1)}
               />
             </div>
           )}
@@ -1308,7 +1367,9 @@ export const CourseLearningPage: React.FC = () => {
               onClick={() => setEnrollModalOpen(true)}
               className="flex-1 py-3 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center transition-colors cursor-pointer whitespace-nowrap shadow-sm"
             >
-              Pay via Razorpay &rarr; Unlock Learning Workspace
+              {pendingAccessRequest
+                ? 'Open Access Request & Contact Admin'
+                : 'Request Course Access & Contact Admin'}
             </button>
             <button
               type="button"
@@ -1318,6 +1379,20 @@ export const CourseLearningPage: React.FC = () => {
               View Syllabus
             </button>
           </div>
+
+          <AdminCertificateContactCard
+            mode="course_access"
+            compact
+            context={{
+              studentName: studentName || undefined,
+              studentEmail: studentEmail || undefined,
+              registrationNumber: pendingAccessRequest?.registrationNumber || studentProfile?.registrationNumber || undefined,
+              mobileNumber: pendingAccessRequest?.mobileNumber || studentProfile?.mobileNumber || undefined,
+              courseTitle: course.title,
+              courseId: course.id,
+              feeAmountInr: gatePricing.finalPriceInr,
+            }}
+          />
 
           {isEducatorOrAdmin && (
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
@@ -1342,9 +1417,14 @@ export const CourseLearningPage: React.FC = () => {
           course={course}
           onEnrolled={() => {
             setEnrollModalOpen(false);
+            setPendingAccessRequest(null);
             setRequiresEnrollment(false);
             setWorkspaceNonce((n) => n + 1);
-            notify('success', 'Enrollment confirmed! Your Open Learning Workspace is now unlocked.');
+            notify('success', 'Course access approved! Your Open Learning Workspace is now unlocked.');
+          }}
+          onAccessRequested={(req) => {
+            setPendingAccessRequest(req);
+            notify('info', 'Course access request sent to Admin! Once Admin approves, click Check If Approved.');
           }}
         />
       </div>

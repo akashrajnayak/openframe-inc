@@ -917,6 +917,9 @@ export interface CourseEnrollment {
   adminApprovedBy?: string;
   adminApprovedAt?: string;
   adminReviewNote?: string;
+  accessRequestNote?: string;
+  accessRequestedAt?: string;
+  accessGrantMethod?: 'admin_approval' | 'razorpay' | 'scholarship';
   auditHistory?: CourseEnrollmentAuditEntry[];
   enrolledAt: string;
   updatedAt: string;
@@ -1462,11 +1465,16 @@ export interface AdminStudentRecord {
 
 export interface AdminStudentNotification {
   id: string;
-  kind: 'enrollment' | 'registration' | 'project' | 'approval';
+  kind: 'access_request' | 'enrollment' | 'registration' | 'project' | 'approval';
   studentName: string;
   studentEmail?: string;
+  studentId?: string;
+  studentMobile?: string;
+  enrollmentId?: string;
+  courseId?: string;
   courseTitle?: string;
   amountInr?: number;
+  pendingAccess?: boolean;
   summary: string;
   timestamp: string;
   actionPath: string;
@@ -1485,6 +1493,7 @@ export interface AdminStudentIntelligenceReport {
     averageScoreAchieved: number;
     averageLearningAbility: number;
     pendingCourseApprovals: number;
+    pendingCourseAccessRequests?: number;
   };
   fetchedAt: string;
 }
@@ -1542,6 +1551,8 @@ export interface LmsNotification {
     | 'teacher_feedback'
     | 'assessment_result'
     | 'certificate_ready'
+    | 'course_access_request'
+    | 'course_access_approved'
     | 'VIDEO_READY'
     | 'PROJECT_ASSIGNED'
     | 'PRESENTATION_SCHEDULED'

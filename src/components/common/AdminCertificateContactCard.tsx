@@ -11,13 +11,17 @@ import {
 import {
   buildAdminEmailUrl,
   buildAdminWhatsAppUrl,
+  buildAdminAccessEmailUrl,
+  buildAdminAccessWhatsAppUrl,
   buildCertificateRequestMessage,
+  buildCourseAccessRequestMessage,
   getAdminContactInfo,
   type StudentCertificateContactContext,
 } from '../../utils/adminContact';
 
 interface AdminCertificateContactCardProps {
   context: StudentCertificateContactContext;
+  mode?: 'certificate' | 'course_access';
   title?: string;
   subtitle?: string;
   compact?: boolean;
@@ -25,17 +29,36 @@ interface AdminCertificateContactCardProps {
 
 export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardProps> = ({
   context,
-  title = 'Need Your Official Certificate? Contact Admin Directly',
-  subtitle = 'Once you complete your course modules and verification quiz and want your official certificate, reach out directly to the OpenFrame Admin Desk with your Student ID and KYC details.',
+  mode = 'certificate',
+  title,
+  subtitle,
   compact = false,
 }) => {
   const [copied, setCopied] = useState(false);
+  const isCourseAccess = mode === 'course_access';
+  const resolvedTitle =
+    title ||
+    (isCourseAccess
+      ? 'Contact OpenFrame Admin for Course Access'
+      : 'Need Your Official Certificate? Contact Admin Directly');
+  const resolvedSubtitle =
+    subtitle ||
+    (isCourseAccess
+      ? 'Reach out to the OpenFrame Admin Desk via WhatsApp, Call, or Email with your course details. Once the Admin approves your request, this course unlocks immediately on your account.'
+      : 'Once you complete your course modules and verification quiz and want your official certificate, reach out directly to the OpenFrame Admin Desk with your Student ID and KYC details.');
+
   const adminInfo = getAdminContactInfo();
-  const whatsappUrl = buildAdminWhatsAppUrl(context);
-  const emailUrl = buildAdminEmailUrl(context);
+  const whatsappUrl = isCourseAccess
+    ? buildAdminAccessWhatsAppUrl(context)
+    : buildAdminWhatsAppUrl(context);
+  const emailUrl = isCourseAccess
+    ? buildAdminAccessEmailUrl(context)
+    : buildAdminEmailUrl(context);
 
   const handleCopyDetails = () => {
-    const msg = buildCertificateRequestMessage(context);
+    const msg = isCourseAccess
+      ? buildCourseAccessRequestMessage(context)
+      : buildCertificateRequestMessage(context);
     navigator.clipboard?.writeText(msg).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
@@ -54,10 +77,12 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
         <div className="min-w-0 flex-1 space-y-1">
           <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-800">
             <ShieldCheck className="w-3.5 h-3.5 text-[#123D32]" />
-            <span>Direct Admin Certification Support</span>
+            <span>
+              {isCourseAccess ? 'Direct Admin Course Access Desk' : 'Direct Admin Certification Support'}
+            </span>
           </div>
-          <h4 className="text-sm font-bold text-slate-900 leading-snug">{title}</h4>
-          <p className="text-xs text-slate-600 leading-relaxed">{subtitle}</p>
+          <h4 className="text-sm font-bold text-slate-900 leading-snug">{resolvedTitle}</h4>
+          <p className="text-xs text-slate-600 leading-relaxed">{resolvedSubtitle}</p>
         </div>
       </div>
 
@@ -76,7 +101,7 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
           <Mail className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
           <div className="min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Admin Certification Email
+              {isCourseAccess ? 'Admin Access Email' : 'Admin Certification Email'}
             </div>
             <div className="font-bold text-slate-900 truncate">{adminInfo.email}</div>
           </div>
@@ -92,7 +117,7 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
           className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors"
         >
           <MessageCircle className="w-4 h-4" />
-          <span>WhatsApp Admin for Certificate</span>
+          <span>{isCourseAccess ? 'WhatsApp Admin for Access' : 'WhatsApp Admin for Certificate'}</span>
         </a>
 
         <a
@@ -119,7 +144,7 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
           {copied ? (
             <>
               <Check className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="text-emerald-700">KYC Details Copied</span>
+              <span className="text-emerald-700">Details Copied</span>
             </>
           ) : (
             <>

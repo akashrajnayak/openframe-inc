@@ -450,7 +450,7 @@ export class LmsService {
     return { enrollment, progress };
   }
 
-  async getStudentEnrollments(studentUid: string): Promise<CourseEnrollment[]> {
+  async getStudentEnrollments(studentUid: string, studentEmail?: string): Promise<CourseEnrollment[]> {
     const isVerifiedPaid = (e?: CourseEnrollment | null) =>
       this.isVerifiedPaidEnrollment(e);
     let cached: CourseEnrollment[] = [];
@@ -484,31 +484,66 @@ export class LmsService {
     }
 
     let remote: CourseEnrollment[] = [];
+    const cleanEmail = (studentEmail || '').trim();
     if (!studentUid.startsWith('local_learner_')) {
       try {
-        const q = query(
-          collection(db, 'course_enrollments'),
-          where('studentId', '==', studentUid),
-          limit(100)
-        );
-        const snap = await getDocs(q);
-        remote = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as any) }) as CourseEnrollment)
-          .filter((item) => {
-            if (!item) return false;
-            const pid = String((item as any).razorpayPaymentId || '').trim();
-            const oid = String((item as any).razorpayOrderId || '').trim();
-            if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
-            if (oid && isFakeRazorpayOrderId(oid)) return false;
-            if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
-            return true;
-          });
+        const queriesToRun = [
+          getDocs(
+            query(
+              collection(db, 'course_enrollments'),
+              where('studentId', '==', studentUid),
+              limit(100)
+            )
+          ).catch(() => null),
+        ];
+        if (cleanEmail) {
+          queriesToRun.push(
+            getDocs(
+              query(
+                collection(db, 'course_enrollments'),
+                where('studentEmail', '==', cleanEmail),
+                limit(100)
+              )
+            ).catch(() => null)
+          );
+          if (cleanEmail.toLowerCase() !== cleanEmail) {
+            queriesToRun.push(
+              getDocs(
+                query(
+                  collection(db, 'course_enrollments'),
+                  where('studentEmail', '==', cleanEmail.toLowerCase()),
+                  limit(100)
+                )
+              ).catch(() => null)
+            );
+          }
+        }
+        const snaps = await Promise.all(queriesToRun);
+        const seenDocIds = new Set<string>();
+        const collected: CourseEnrollment[] = [];
+        for (const snap of snaps) {
+          if (!snap) continue;
+          for (const d of snap.docs) {
+            if (seenDocIds.has(d.id)) continue;
+            seenDocIds.add(d.id);
+            collected.push({ id: d.id, ...(d.data() as any) } as CourseEnrollment);
+          }
+        }
+        remote = collected.filter((item) => {
+          if (!item) return false;
+          const pid = String((item as any).razorpayPaymentId || '').trim();
+          const oid = String((item as any).razorpayOrderId || '').trim();
+          if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
+          if (oid && isFakeRazorpayOrderId(oid)) return false;
+          if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
+          return true;
+        });
       } catch (err) {
         console.warn('Using local enrollment records (remote unavailable):', err);
       }
     }
 
-    // Merge remote & local cache, preferring verified Razorpay Paid / Scholarship records
+    // Merge remote & local cache, preferring Admin-approved / verified Paid / Scholarship records
     const mergedByCourse = new Map<string, CourseEnrollment>();
     for (const item of [...cached, ...remote]) {
       if (!item?.courseId) continue;
@@ -522,17 +557,27 @@ export class LmsService {
         if (currPaid && !prevPaid) {
           mergedByCourse.set(key, item);
         } else if (prevPaid && !currPaid) {
-          mergedByCourse.set(key, {
-            ...item,
-            paymentStatus: prev.paymentStatus,
-            ...((prev as any).razorpayPaymentId
-              ? {
-                  razorpayPaymentId: (prev as any).razorpayPaymentId,
-                  razorpayOrderId: (prev as any).razorpayOrderId,
-                  verifiedServerSide: true,
-                }
-              : {}),
-          } as CourseEnrollment);
+          // If remote explicitly rejected/suspended a previously cached record, honor remote status
+          if (['Rejected', 'Suspended', 'Cancelled'].includes(String(item.status || ''))) {
+            mergedByCourse.set(key, item);
+          } else {
+            mergedByCourse.set(key, {
+              ...item,
+              status: prev.status,
+              paymentStatus: prev.paymentStatus,
+              adminApprovedBy: prev.adminApprovedBy,
+              adminApprovedAt: prev.adminApprovedAt,
+              adminReviewNote: prev.adminReviewNote,
+              accessGrantMethod: prev.accessGrantMethod,
+              ...((prev as any).razorpayPaymentId
+                ? {
+                    razorpayPaymentId: (prev as any).razorpayPaymentId,
+                    razorpayOrderId: (prev as any).razorpayOrderId,
+                    verifiedServerSide: true,
+                  }
+                : {}),
+            } as CourseEnrollment);
+          }
         } else {
           mergedByCourse.set(key, item);
         }
@@ -577,10 +622,31 @@ export class LmsService {
     }
   }
 
+  public isAdminApprovedCourseAccess(enrollment?: CourseEnrollment | null): boolean {
+    if (!enrollment) return false;
+    const status = String(enrollment.status || '');
+    if (['Suspended', 'Rejected', 'Cancelled'].includes(status)) return false;
+    return (
+      (status === 'Approved' || status === 'Active') &&
+      Boolean(enrollment.adminApprovedBy && String(enrollment.adminApprovedBy).trim()) &&
+      Boolean(enrollment.adminApprovedAt && String(enrollment.adminApprovedAt).trim())
+    );
+  }
+
+  public isPendingCourseAccessRequest(enrollment?: CourseEnrollment | null): boolean {
+    if (!enrollment) return false;
+    if (this.isVerifiedPaidEnrollment(enrollment)) return false;
+    const status = String(enrollment.status || '');
+    return status === 'Pending Verification' || status === 'Submitted' || status === 'Pending Payment';
+  }
+
   public isVerifiedPaidEnrollment(enrollment?: CourseEnrollment | null): boolean {
     if (!enrollment) return false;
     const blockedStatuses = ['Suspended', 'Rejected', 'Cancelled'];
     if (blockedStatuses.includes(String(enrollment.status || ''))) return false;
+    if (this.isAdminApprovedCourseAccess(enrollment)) {
+      return true;
+    }
     if (enrollment.paymentStatus === 'Scholarship') {
       return true;
     }
@@ -595,6 +661,400 @@ export class LmsService {
     if (!isAuthenticRazorpayPaymentId(paymentId)) return false;
     if (orderId && isFakeRazorpayOrderId(orderId)) return false;
     return true;
+  }
+
+  public hasVerifiedCourseAccess(enrollment?: CourseEnrollment | null): boolean {
+    return this.isVerifiedPaidEnrollment(enrollment);
+  }
+
+  async submitCourseAccessRequest(
+    course: MarketplaceCourse,
+    student: {
+      uid: string;
+      fullName: string;
+      email: string;
+      registrationNumber?: string;
+      studentIdNumber?: string;
+      dob?: string;
+      city?: string;
+      district?: string;
+      institution?: string;
+      educationLevel?: string;
+      degreeOrClass?: string;
+      parentName?: string;
+      parentMobile?: string;
+      consentAccepted?: boolean;
+      addressDetails?: Partial<CertificateAddressDetails>;
+    },
+    accessRequestNote?: string
+  ): Promise<{ enrollment: CourseEnrollment; alreadyApproved: boolean }> {
+    const now = new Date().toISOString();
+    const enrollmentId = sanitizeId(`${student.uid}_${course.id}`);
+    const regNo =
+      student.registrationNumber ||
+      `OF-STU-${student.uid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || Math.floor(100000 + Math.random() * 900000)}`;
+    const priced = compute90PercentCoursePricing({
+      rawPrice: course.price,
+      category: course.category,
+      categoryGroup: course.categoryGroup,
+      title: course.title,
+      level: course.level,
+      pricingTier: course.pricingTier,
+    });
+    const resolvedFee = course.price > 0 ? Math.round(Number(course.price)) : priced.finalPriceInr;
+
+    const existingList = await this.getStudentEnrollments(student.uid, student.email);
+    const existing =
+      existingList.find(
+        (e) => e.courseId.toLowerCase() === course.id.toLowerCase() || e.id === enrollmentId
+      ) || null;
+
+    if (existing && this.isVerifiedPaidEnrollment(existing)) {
+      return { enrollment: existing, alreadyApproved: true };
+    }
+
+    const ad = student.addressDetails || {};
+    const combinedAddress = [ad.flatNumber, ad.homeAddress, ad.streetAddress, student.city, ad.state, ad.pincode]
+      .map((s) => (s || '').trim())
+      .filter(Boolean)
+      .join(', ');
+    const cleanNote = (accessRequestNote || '').trim().slice(0, 500) || undefined;
+    const cleanEmail = (student.email || '').trim().toLowerCase();
+    const cleanName = (student.fullName || 'OpenFrame Learner').trim();
+
+    const enrollment: CourseEnrollment = {
+      ...(existing || {}),
+      id: enrollmentId,
+      studentId: student.uid,
+      studentName: cleanName,
+      studentEmail: cleanEmail,
+      studentPhone: ad.mobileNumber || existing?.studentPhone || undefined,
+      mobileNumber: ad.mobileNumber || existing?.mobileNumber || undefined,
+      alternativeMobileNumber: ad.alternativeMobileNumber || existing?.alternativeMobileNumber || undefined,
+      dob: student.dob || existing?.dob || undefined,
+      city: student.city || existing?.city || undefined,
+      district: student.district || existing?.district || undefined,
+      institution: student.institution || existing?.institution || undefined,
+      educationLevel: student.educationLevel || existing?.educationLevel || undefined,
+      degreeOrClass: student.degreeOrClass || existing?.degreeOrClass || undefined,
+      parentName: student.parentName || existing?.parentName || undefined,
+      parentMobile: student.parentMobile || existing?.parentMobile || undefined,
+      consentAccepted: student.consentAccepted ?? true,
+      homeAddress: ad.homeAddress || existing?.homeAddress || undefined,
+      flatNumber: ad.flatNumber || existing?.flatNumber || undefined,
+      streetAddress: ad.streetAddress || existing?.streetAddress || undefined,
+      address: combinedAddress || existing?.address || undefined,
+      pincode: ad.pincode || existing?.pincode || undefined,
+      state: ad.state || existing?.state || undefined,
+      registrationNumber: regNo,
+      studentIdNumber: student.studentIdNumber?.trim() || existing?.studentIdNumber || undefined,
+      courseId: course.id,
+      courseTitle: course.title,
+      courseCategory: course.category || existing?.courseCategory || undefined,
+      status: 'Pending Verification',
+      paymentStatus: 'Pending',
+      feeAmount: resolvedFee,
+      marketBenchmarkPrice: priced.marketBenchmarkPrice,
+      discountPercent: priced.discountPercent,
+      accessRequestNote: cleanNote,
+      accessRequestedAt: now,
+      accessGrantMethod: 'admin_approval',
+      enrolledAt: existing?.enrolledAt || now,
+      updatedAt: now,
+    } as CourseEnrollment;
+
+    // Save locally so the learner immediately sees Pending Verification state
+    try {
+      if (typeof window !== 'undefined' && student.uid) {
+        const cacheKey = `openframe_verified_enrollments_v1_${student.uid}`;
+        const raw = localStorage.getItem(cacheKey);
+        const list: CourseEnrollment[] = raw ? JSON.parse(raw) : [];
+        const idx = list.findIndex((e) => e.courseId.toLowerCase() === course.id.toLowerCase() || e.id === enrollmentId);
+        if (idx >= 0) list[idx] = enrollment;
+        else list.unshift(enrollment);
+        localStorage.setItem(cacheKey, JSON.stringify(list.slice(0, 100)));
+      }
+      standaloneMockService.saveEnrollment(enrollment);
+    } catch {
+      // non-blocking
+    }
+
+    // Write to Firestore course_enrollments & update student profile when signed in
+    if (!student.uid.startsWith('local_learner_')) {
+      try {
+        await setDoc(doc(db, 'student_profiles', student.uid), stripUndefinedDeep({
+          uid: student.uid,
+          studentId: student.uid,
+          registrationNumber: regNo,
+          fullName: cleanName,
+          email: cleanEmail,
+          mobileNumber: ad.mobileNumber || undefined,
+          alternativeMobileNumber: ad.alternativeMobileNumber || undefined,
+          homeAddress: ad.homeAddress || undefined,
+          flatNumber: ad.flatNumber || undefined,
+          streetAddress: ad.streetAddress || undefined,
+          city: student.city || undefined,
+          state: ad.state || undefined,
+          pincode: ad.pincode || undefined,
+          studentIdNumber: student.studentIdNumber?.trim() || undefined,
+          updatedAt: now,
+        }), { merge: true }).catch(() => {});
+
+        // Strip admin-only fields so Firestore student rules always accept the write
+        const studentSafePayload: Record<string, any> = { ...enrollment };
+        delete studentSafePayload.adminApprovedBy;
+        delete studentSafePayload.adminApprovedAt;
+        delete studentSafePayload.adminReviewNote;
+        await setDoc(doc(db, 'course_enrollments', enrollmentId), stripUndefinedDeep(studentSafePayload), { merge: true });
+
+        // Notify Super Admin (akashrajnayak@gmail.com) in Firestore notifications collection
+        const notifId = sanitizeId(`access_req_${enrollmentId}_${Date.now().toString(36)}`);
+        await this.createNotification({
+          id: notifId,
+          recipientId: 'akashrajnayak@gmail.com',
+          recipientEmail: 'akashrajnayak@gmail.com',
+          recipientRole: 'ADMIN',
+          type: 'course_access_request',
+          title: `Course Access Request: ${cleanName} — ${course.title}`.slice(0, 195),
+          message: `${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''}${
+            ad.mobileNumber ? ` · Mobile: ${ad.mobileNumber}` : ''
+          } requested course access for "${course.title}" (₹${resolvedFee}).${
+            cleanNote ? ` Note: ${cleanNote}` : ''
+          } Open Admin → Course Approvals to grant instant access.`,
+          actionUrl: '/admin/course-approvals',
+          createdAt: now,
+          read: false,
+        });
+      } catch (err) {
+        console.warn('Firestore course access request write warning:', err);
+      }
+    }
+
+    // Also record in student_registrations (works for both signed-in and guest learners so Admin always receives the request)
+    try {
+      const kycRegId = sanitizeId(`access_${enrollmentId}_${Date.now().toString(36)}`);
+      await setDoc(
+        doc(db, 'student_registrations', kycRegId),
+        stripUndefinedDeep({
+          id: kycRegId,
+          fullName: cleanName,
+          mobileNumber: (ad.mobileNumber || '').trim(),
+          alternativeMobileNumber: (ad.alternativeMobileNumber || '').trim() || undefined,
+          emailAddress: cleanEmail || 'guest@openframe.learner',
+          dob: (student.dob || '').trim(),
+          country: 'India',
+          state: (ad.state || '').trim(),
+          district: (student.district || student.city || '').trim(),
+          city: (student.city || '').trim(),
+          homeAddress: (ad.homeAddress || '').trim() || undefined,
+          houseNumber: (ad.flatNumber || '').trim() || undefined,
+          streetAddress: (ad.streetAddress || '').trim() || undefined,
+          pincode: (ad.pincode || '').trim() || undefined,
+          studentIdNumber: student.studentIdNumber?.trim() || undefined,
+          registrationNumber: regNo,
+          schoolCollegeName: (student.institution || 'OpenFrame Academy Learner').trim(),
+          currentClassQualification: (student.degreeOrClass || student.educationLevel || 'Learner').trim(),
+          interestedCourse: course.title,
+          preferredLearningMode: 'Contact Admin Course Access',
+          adminNotes: cleanNote || `Course Access Request (${course.id})`,
+          consentAccepted: true,
+          registeredAt: now,
+          status: 'Course Access Requested',
+        })
+      ).catch(() => {});
+    } catch {
+      // non-blocking
+    }
+
+    return { enrollment, alreadyApproved: false };
+  }
+
+  async getCourseAccessRequests(): Promise<{
+    pending: CourseEnrollment[];
+    approved: CourseEnrollment[];
+    rejected: CourseEnrollment[];
+    all: CourseEnrollment[];
+  }> {
+    let enrollments: CourseEnrollment[] = [];
+    try {
+      const snap = await getDocs(query(collection(db, 'course_enrollments'), limit(500)));
+      enrollments = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
+    } catch (err) {
+      console.warn('Unable to read course_enrollments from Firestore:', err);
+    }
+
+    const sorted = enrollments.sort((a, b) =>
+      String(b.accessRequestedAt || b.updatedAt || b.enrolledAt || '').localeCompare(
+        String(a.accessRequestedAt || a.updatedAt || a.enrolledAt || '')
+      )
+    );
+
+    const pending = sorted.filter((e) => this.isPendingCourseAccessRequest(e));
+    const approved = sorted.filter((e) => this.isVerifiedPaidEnrollment(e));
+    const rejected = sorted.filter((e) =>
+      ['Rejected', 'Suspended', 'Cancelled'].includes(String(e.status || ''))
+    );
+
+    return { pending, approved, rejected, all: sorted };
+  }
+
+  async getAdminNotifications(adminEmail?: string): Promise<LmsNotification[]> {
+    try {
+      const snap = await getDocs(query(collection(db, 'notifications'), limit(100)));
+      const cleanAdmin = (adminEmail || '').trim().toLowerCase();
+      return snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) } as LmsNotification))
+        .filter((n) => {
+          const role = String(n.recipientRole || '').toUpperCase();
+          const rec = String(n.recipientId || '').toLowerCase();
+          return (
+            role === 'ADMIN' ||
+            n.type === 'course_access_request' ||
+            rec === 'akashrajnayak@gmail.com' ||
+            rec === 'admin@openframeitsolutions.com' ||
+            (cleanAdmin && rec === cleanAdmin)
+          );
+        })
+        .sort((a, b) =>
+          String(b.createdAt || b.timestamp || '').localeCompare(String(a.createdAt || a.timestamp || ''))
+        );
+    } catch (err) {
+      console.warn('Unable to fetch Admin notifications:', err);
+      return [];
+    }
+  }
+
+  async approveCourseAccessByAdmin(params: {
+    enrollmentId?: string;
+    studentId?: string;
+    studentName: string;
+    studentEmail: string;
+    mobileNumber?: string;
+    registrationNumber?: string;
+    courseId: string;
+    courseTitle: string;
+    feeAmount?: number;
+    adminEmail: string;
+    reviewNote?: string;
+  }): Promise<CourseEnrollment> {
+    const now = new Date().toISOString();
+    const cleanEmail = (params.studentEmail || '').trim().toLowerCase();
+    let resolvedStudentId = (params.studentId || '').trim();
+
+    // If Admin is granting manually by email, look up student's UID in student_profiles or users if available
+    if (!resolvedStudentId && cleanEmail) {
+      try {
+        const profSnap = await getDocs(
+          query(collection(db, 'student_profiles'), where('email', '==', cleanEmail), limit(1))
+        );
+        if (!profSnap.empty) {
+          resolvedStudentId = String((profSnap.docs[0].data() as any).uid || profSnap.docs[0].id);
+        }
+      } catch {
+        // fallback to email-derived ID (student can still unlock via verified email match in Firestore rules)
+      }
+    }
+    if (!resolvedStudentId) {
+      resolvedStudentId = sanitizeId(`email_${cleanEmail || Date.now()}`);
+    }
+
+    const docId = sanitizeId(params.enrollmentId || `${resolvedStudentId}_${params.courseId}`);
+    let existing: CourseEnrollment | null = null;
+    try {
+      const snap = await getDoc(doc(db, 'course_enrollments', docId));
+      if (snap.exists()) {
+        existing = { id: snap.id, ...(snap.data() as any) } as CourseEnrollment;
+      }
+    } catch {
+      // proceed with new/merge write
+    }
+
+    const regNo =
+      params.registrationNumber ||
+      existing?.registrationNumber ||
+      `OF-STU-${resolvedStudentId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || Math.floor(100000 + Math.random() * 900000)}`;
+
+    const updatedEnrollment: CourseEnrollment = {
+      ...(existing || {}),
+      id: docId,
+      studentId: existing?.studentId || resolvedStudentId,
+      studentName: params.studentName.trim() || existing?.studentName || 'OpenFrame Student',
+      studentEmail: cleanEmail || existing?.studentEmail || '',
+      mobileNumber: params.mobileNumber || existing?.mobileNumber || undefined,
+      registrationNumber: regNo,
+      courseId: params.courseId,
+      courseTitle: params.courseTitle || existing?.courseTitle || params.courseId,
+      status: 'Approved',
+      paymentStatus: existing?.paymentStatus === 'Paid' ? 'Paid' : 'Complimentary',
+      feeAmount: typeof params.feeAmount === 'number' ? Math.round(params.feeAmount) : (existing?.feeAmount ?? 0),
+      accessGrantMethod: 'admin_approval',
+      adminApprovedBy: params.adminEmail,
+      adminApprovedAt: now,
+      adminReviewNote: (params.reviewNote || 'Course access approved by Admin').trim().slice(0, 580),
+      enrolledAt: existing?.enrolledAt || now,
+      updatedAt: now,
+    } as CourseEnrollment;
+
+    try {
+      await setDoc(doc(db, 'course_enrollments', docId), stripUndefinedDeep(updatedEnrollment), { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `course_enrollments/${docId}`);
+    }
+
+    // Notify student that their course access is now approved & unlocked
+    if (updatedEnrollment.studentId) {
+      await this.createNotification({
+        id: sanitizeId(`access_approved_${docId}_${Date.now().toString(36)}`),
+        recipientId: updatedEnrollment.studentId,
+        recipientEmail: updatedEnrollment.studentEmail || undefined,
+        recipientRole: 'STUDENT',
+        type: 'course_access_approved',
+        title: `Course Access Approved: ${updatedEnrollment.courseTitle}`.slice(0, 195),
+        message: `Admin (${params.adminEmail}) has approved your access to "${updatedEnrollment.courseTitle}". Click to open your Course Learning Workspace and start learning now!`,
+        actionUrl: `/learn/${encodeURIComponent(updatedEnrollment.courseId)}`,
+        createdAt: now,
+        read: false,
+      }).catch(() => {});
+    }
+
+    return updatedEnrollment;
+  }
+
+  async rejectOrRevokeCourseAccessByAdmin(params: {
+    enrollmentId: string;
+    studentId?: string;
+    studentEmail?: string;
+    courseTitle: string;
+    adminEmail: string;
+    reviewNote?: string;
+  }): Promise<void> {
+    const now = new Date().toISOString();
+    const docId = sanitizeId(params.enrollmentId);
+    try {
+      await updateDoc(doc(db, 'course_enrollments', docId), {
+        status: 'Rejected',
+        adminReviewNote: (params.reviewNote || 'Course access declined by Admin').trim().slice(0, 580),
+        updatedAt: now,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `course_enrollments/${docId}`);
+    }
+
+    if (params.studentId) {
+      await this.createNotification({
+        id: sanitizeId(`access_declined_${docId}_${Date.now().toString(36)}`),
+        recipientId: params.studentId,
+        recipientEmail: params.studentEmail || undefined,
+        recipientRole: 'STUDENT',
+        type: 'teacher_feedback',
+        title: `Course Access Update: ${params.courseTitle}`.slice(0, 195),
+        message: params.reviewNote
+          ? `Admin update for "${params.courseTitle}": ${params.reviewNote}`
+          : `Please contact OpenFrame Admin (+91-6362163070) regarding your course access request for "${params.courseTitle}".`,
+        createdAt: now,
+        read: false,
+      }).catch(() => {});
+    }
   }
 
   async getAllStudentProgress(studentUid: string): Promise<StudentProgressRecord[]> {
@@ -4022,35 +4482,67 @@ export class LmsService {
 
     students.sort((a, b) => (b.lastActivityAt || '').localeCompare(a.lastActivityAt || ''));
 
-    // Build chronological registered student notification stream
+    // Build chronological registered student notification stream (prioritizing pending Course Access Requests)
     const notifications: AdminStudentNotification[] = [];
 
     enrollments.forEach((en) => {
-      notifications.push({
-        id: `enr_${en.id}`,
-        kind: 'enrollment',
-        studentName: en.studentName || 'Student',
-        studentEmail: en.studentEmail,
-        courseTitle: en.courseTitle || en.courseId,
-        amountInr: typeof en.feeAmount === 'number' ? Math.round(en.feeAmount) : 0,
-        summary: `Enrolled in ${en.courseTitle || en.courseId}${
-          en.feeAmount && en.feeAmount > 0 ? ` (₹${Math.round(en.feeAmount).toLocaleString('en-IN')})` : ' (Direct Enrollment)'
-        }`,
-        timestamp: en.enrolledAt || en.updatedAt || '',
-        actionPath: '/admin/dashboard',
-      });
+      const isPendingAccess = this.isPendingCourseAccessRequest(en);
+      if (isPendingAccess) {
+        notifications.push({
+          id: `access_${en.id}`,
+          kind: 'access_request',
+          studentName: en.studentName || 'Student',
+          studentEmail: en.studentEmail,
+          studentId: en.studentId,
+          studentMobile: en.mobileNumber || en.studentPhone,
+          enrollmentId: en.id,
+          courseId: en.courseId,
+          courseTitle: en.courseTitle || en.courseId,
+          amountInr: typeof en.feeAmount === 'number' ? Math.round(en.feeAmount) : 0,
+          pendingAccess: true,
+          summary: `Requested Course Access for ${en.courseTitle || en.courseId}${
+            en.feeAmount && en.feeAmount > 0 ? ` (₹${Math.round(en.feeAmount).toLocaleString('en-IN')})` : ''
+          }${en.accessRequestNote ? ` · "${en.accessRequestNote}"` : ''}`,
+          timestamp: en.accessRequestedAt || en.updatedAt || en.enrolledAt || '',
+          actionPath: '/admin/course-approvals',
+        });
+      } else {
+        notifications.push({
+          id: `enr_${en.id}`,
+          kind: 'enrollment',
+          studentName: en.studentName || 'Student',
+          studentEmail: en.studentEmail,
+          studentId: en.studentId,
+          studentMobile: en.mobileNumber || en.studentPhone,
+          enrollmentId: en.id,
+          courseId: en.courseId,
+          courseTitle: en.courseTitle || en.courseId,
+          amountInr: typeof en.feeAmount === 'number' ? Math.round(en.feeAmount) : 0,
+          pendingAccess: false,
+          summary: `${this.isAdminApprovedCourseAccess(en) ? 'Admin Approved Access:' : 'Enrolled in'} ${en.courseTitle || en.courseId}${
+            en.feeAmount && en.feeAmount > 0 ? ` (₹${Math.round(en.feeAmount).toLocaleString('en-IN')})` : ''
+          }`,
+          timestamp: en.adminApprovedAt || en.enrolledAt || en.updatedAt || '',
+          actionPath: '/admin/course-approvals',
+        });
+      }
     });
 
     registrations.forEach((r) => {
+      const isAccessReq = String(r.status || '') === 'Course Access Requested';
       notifications.push({
         id: `reg_${r.id}`,
-        kind: 'registration',
+        kind: isAccessReq ? 'access_request' : 'registration',
         studentName: r.fullName || 'New Student',
         studentEmail: r.emailAddress,
+        studentMobile: r.mobileNumber,
         courseTitle: r.interestedCourse,
-        summary: `Registered for ${r.interestedCourse || 'OpenFrame Academy'}`,
+        pendingAccess: isAccessReq,
+        summary: isAccessReq
+          ? `Course Access Request (Guest/KYC) for ${r.interestedCourse || 'OpenFrame Course'}`
+          : `Registered for ${r.interestedCourse || 'OpenFrame Academy'}`,
         timestamp: r.registeredAt || '',
-        actionPath: '/admin/dashboard',
+        actionPath: isAccessReq ? '/admin/course-approvals' : '/admin/dashboard',
       });
     });
 
@@ -4081,14 +4573,23 @@ export class LmsService {
         });
       });
 
-    notifications.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+    notifications.sort((a, b) => {
+      // Float pending access requests to the very top, then sort newest first
+      if (a.pendingAccess && !b.pendingAccess) return -1;
+      if (!a.pendingAccess && b.pendingAccess) return 1;
+      return (b.timestamp || '').localeCompare(a.timestamp || '');
+    });
+
+    const pendingCourseAccessRequests = enrollments.filter((e) =>
+      this.isPendingCourseAccessRequest(e)
+    ).length;
 
     const scoredStudents = students.filter((s) => s.averageQuizScore !== null);
     const assessedAbility = students.filter((s) => s.learningAbilityScore !== null);
 
     return {
       students,
-      notifications: notifications.slice(0, 25),
+      notifications: notifications.slice(0, 30),
       totals: {
         registeredStudents: students.length,
         enrolledStudents: students.filter((s) => s.enrolledCoursesCount > 0).length,
@@ -4113,6 +4614,7 @@ export class LmsService {
               )
             : 0,
         pendingCourseApprovals: certDocs.filter((c) => c.status === 'Pending Admin Approval').length,
+        pendingCourseAccessRequests,
       },
       fetchedAt: new Date().toISOString(),
     };

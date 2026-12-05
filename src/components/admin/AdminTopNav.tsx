@@ -36,6 +36,7 @@ interface AdminTopNavProps {
   isSuperAdmin: boolean;
   onLogout: () => void;
   recentNotifications?: RecentNotification[];
+  urgentCount?: number;
   searchTerm: string;
   onSearchChange: (val: string) => void;
 }
@@ -65,7 +66,7 @@ const moduleTitles: Record<AdminModuleKey, { title: string; category: string }> 
   admin_users: { title: 'Administrator Accounts & Role-Based Access (RBAC)', category: 'System & Governance' },
   activity_logs: { title: 'Audit Trail & Activity Logs', category: 'System & Governance' },
   lms_management: { title: 'Quinn AI & LMS Control Center', category: 'Academic & Education' },
-  course_approvals: { title: 'Course Approval & Certification Queue', category: 'Academic & Education' },
+  course_approvals: { title: 'Course Access Requests & Certificate Approvals', category: 'Academic & Education' },
   school_management: { title: 'School Education Management (LKG – 12th Std)', category: 'Academic & Education' },
   payment_settings: { title: 'Payment Gateway (Razorpay)', category: 'System & Governance' },
   settings: { title: 'Website Configuration & Meta Settings', category: 'System & Governance' }
@@ -80,6 +81,7 @@ export const AdminTopNav: React.FC<AdminTopNavProps> = ({
   isSuperAdmin,
   onLogout,
   recentNotifications = [],
+  urgentCount = 0,
   searchTerm,
   onSearchChange
 }) => {
@@ -158,59 +160,76 @@ export const AdminTopNav: React.FC<AdminTopNavProps> = ({
         <div className="relative" ref={notifRef}>
           <button
             onClick={() => setShowNotifications(!showNotifications)}
-            aria-label="View recent inbound submissions"
-            className="p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 relative transition-colors"
+            aria-label="View recent inbound submissions and course access requests"
+            className="p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 relative transition-colors cursor-pointer"
           >
             <Bell className="w-4 h-4" />
-            {recentNotifications.length > 0 && (
+            {urgentCount > 0 ? (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white tabular-nums">
+                {urgentCount > 99 ? '99+' : urgentCount}
+              </span>
+            ) : recentNotifications.length > 0 ? (
               <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-blue-600 rounded-full ring-2 ring-white"></span>
-            )}
+            ) : null}
           </button>
 
           {showNotifications && (
             <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
               <div className="p-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                 <div>
-                  <h4 className="text-xs font-bold text-slate-900">Recent Inbound Submissions</h4>
-                  <p className="text-[10px] text-slate-500">Live feed across all gateway forms</p>
+                  <h4 className="text-xs font-bold text-slate-900">Admin Alerts &amp; Course Access Requests</h4>
+                  <p className="text-[10px] text-slate-500">Live Firestore notifications &amp; inbound submissions</p>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-[10px] font-bold">
-                  {recentNotifications.length} Latest
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${urgentCount > 0 ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-700'}`}>
+                  {urgentCount > 0 ? `${urgentCount} Pending Access` : `${recentNotifications.length} Latest`}
                 </span>
               </div>
 
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
                 {recentNotifications.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
-                    No new submissions received recently.
+                    No new notifications received recently.
                   </div>
                 ) : (
-                  recentNotifications.map((notif) => (
-                    <button
-                      key={notif.id}
-                      onClick={() => {
-                        onSelectModule(notif.moduleKey);
-                        setShowNotifications(false);
-                      }}
-                      className="w-full p-3 text-left hover:bg-blue-50/50 transition-colors flex items-start gap-3"
-                    >
-                      <div className="w-2 h-2 rounded-full bg-blue-600 mt-1.5 shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between text-[11px] mb-0.5">
-                          <span className="font-semibold text-slate-900 truncate">
-                            {notif.sender}
-                          </span>
-                          <span className="text-slate-400 text-[10px] whitespace-nowrap ml-2">
-                            {notif.time}
+                  recentNotifications.map((notif) => {
+                    const isAccessReq = notif.type === 'Course Access Request';
+                    return (
+                      <button
+                        key={notif.id}
+                        onClick={() => {
+                          onSelectModule(notif.moduleKey);
+                          setShowNotifications(false);
+                        }}
+                        className={`w-full p-3 text-left transition-colors flex items-start gap-3 cursor-pointer ${
+                          isAccessReq ? 'bg-amber-50/70 hover:bg-amber-100/70' : 'hover:bg-blue-50/50'
+                        }`}
+                      >
+                        <div
+                          className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                            isAccessReq ? 'bg-amber-500' : 'bg-blue-600'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between text-[11px] mb-0.5">
+                            <span className="font-semibold text-slate-900 truncate">
+                              {notif.sender}
+                            </span>
+                            <span className="text-slate-400 text-[10px] whitespace-nowrap ml-2">
+                              {notif.time}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 line-clamp-2">{notif.title}</p>
+                          <span
+                            className={`inline-block mt-1 text-[10px] font-bold ${
+                              isAccessReq ? 'text-amber-800' : 'text-blue-600'
+                            }`}
+                          >
+                            {isAccessReq ? 'Approve Course Access' : notif.type} &rarr;
                           </span>
                         </div>
-                        <p className="text-xs text-slate-600 truncate">{notif.title}</p>
-                        <span className="inline-block mt-1 text-[10px] text-blue-600 font-medium">
-                          {notif.type} &rarr;
-                        </span>
-                      </div>
-                    </button>
-                  ))
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>

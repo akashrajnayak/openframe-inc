@@ -75,16 +75,27 @@ function resolveFromEnvironment(): ActiveRazorpayCredentials {
   const envKeyId = cleanCredentialValue(
     process.env.RAZORPAY_KEY_ID ||
       process.env.RAZORPAY_API_KEY ||
+      process.env.RAZORPAY_KEY ||
+      process.env.RAZORPAY_LIVE_KEY_ID ||
+      process.env.RZP_KEY_ID ||
       process.env.VITE_RAZORPAY_KEY_ID ||
+      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
       ''
   );
   const envKeySecret = cleanCredentialValue(
     process.env.RAZORPAY_KEY_SECRET ||
       process.env.RAZORPAY_SECRET ||
+      process.env.RAZORPAY_SECRET_KEY ||
       process.env.RAZORPAY_API_SECRET ||
+      process.env.RAZORPAY_LIVE_KEY_SECRET ||
+      process.env.RZP_KEY_SECRET ||
+      process.env.RZP_SECRET ||
+      process.env.VITE_RAZORPAY_KEY_SECRET ||
       ''
   );
-  const envWebhookSecret = cleanCredentialValue(process.env.RAZORPAY_WEBHOOK_SECRET || '');
+  const envWebhookSecret = cleanCredentialValue(
+    process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RZP_WEBHOOK_SECRET || ''
+  );
 
   if (envKeyId && envKeySecret) {
     return {
@@ -103,10 +114,10 @@ function resolveFromEnvironment(): ActiveRazorpayCredentials {
   return {
     configured: false,
     enabled: false,
-    keyId: '',
+    keyId: envKeyId,
     keySecret: '',
     webhookSecret: '',
-    mode: 'live',
+    mode: envKeyId ? inferRazorpayMode(envKeyId, 'live') : 'live',
     source: 'unconfigured',
     updatedAt: null,
     updatedByEmail: null,

@@ -16,10 +16,21 @@ import {
   XCircle,
   BookOpen,
   GraduationCap,
+  KeyRound,
+  UserPlus,
+  Phone,
+  MessageCircle,
+  Loader2,
 } from 'lucide-react';
 import { lmsService } from '../../services/lmsService';
+import { marketplaceService } from '../../services/marketplaceService';
 import { useRouter } from '../../router/RouterContext';
-import type { CertificateType, CourseApprovalQueueItem } from '../../types';
+import type {
+  CertificateType,
+  CourseApprovalQueueItem,
+  CourseEnrollment,
+  MarketplaceCourse,
+} from '../../types';
 
 interface AdminCourseApprovalPanelProps {
   adminEmail: string;
@@ -33,6 +44,8 @@ interface AdminCourseApprovalPanelProps {
   onQueueUpdated?: (pendingCount: number) => void;
 }
 
+type PanelMode = 'access_requests' | 'certificates';
+type AccessFilter = 'pending' | 'approved' | 'rejected' | 'all';
 type ApprovalFilter =
   | 'pending'
   | 'ready'
@@ -55,6 +68,31 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   onQueueUpdated,
 }) => {
   const { navigate } = useRouter();
+  const [panelMode, setPanelMode] = useState<PanelMode>('access_requests');
+
+  // Course Access Requests state
+  const [accessBuckets, setAccessBuckets] = useState<{
+    pending: CourseEnrollment[];
+    approved: CourseEnrollment[];
+    rejected: CourseEnrollment[];
+    all: CourseEnrollment[];
+  }>({ pending: [], approved: [], rejected: [], all: [] });
+  const [accessFilter, setAccessFilter] = useState<AccessFilter>('pending');
+  const [accessSearch, setAccessSearch] = useState('');
+  const [processingEnrollmentId, setProcessingEnrollmentId] = useState<string | null>(null);
+
+  // Manual Grant Access form state
+  const [showManualGrant, setShowManualGrant] = useState(false);
+  const [catalogCourses, setCatalogCourses] = useState<MarketplaceCourse[]>([]);
+  const [grantStudentName, setGrantStudentName] = useState('');
+  const [grantStudentEmail, setGrantStudentEmail] = useState('');
+  const [grantMobile, setGrantMobile] = useState('');
+  const [grantCourseId, setGrantCourseId] = useState('');
+  const [grantCourseTitle, setGrantCourseTitle] = useState('');
+  const [grantNote, setGrantNote] = useState('Approved via Admin Desk');
+  const [grantingManual, setGrantingManual] = useState(false);
+
+  // Certificate Approval Queue state
   const [items, setItems] = useState<CourseApprovalQueueItem[]>([]);
   const [counts, setCounts] = useState({
     pending: 0,
@@ -67,31 +105,184 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   const [filter, setFilter] = useState<ApprovalFilter>('pending');
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Inspection / Review modal state
+  // Certificate Inspection / Review modal state
   const [selectedItem, setSelectedItem] = useState<CourseApprovalQueueItem | null>(null);
   const [reviewNote, setReviewNote] = useState('');
   const [certificateType, setCertificateType] = useState<CertificateType>('Course Completion Certificate');
   const [submittingAction, setSubmittingAction] = useState<'approve' | 'revision' | 'revoke' | null>(null);
   const [modalError, setModalError] = useState('');
 
-  const loadQueue = async () => {
+  const loadAllQueues = async () => {
     setLoading(true);
     try {
-      const result = await lmsService.getCourseApprovalQueue();
-      setItems(result.items);
-      setCounts(result.counts);
-      onQueueUpdated?.(result.counts.pending + result.counts.readyToApprove);
+      const [accessRes, certRes] = await Promise.all([
+        lmsService.getCourseAccessRequests().catch(() => ({
+          pending: [],
+          approved: [],
+          rejected: [],
+          all: [],
+        })),
+        lmsService.getCourseApprovalQueue().catch(() => ({
+          items: [],
+          counts: {
+            pending: 0,
+            readyToApprove: 0,
+            approved: 0,
+            revisionOrRevoked: 0,
+            total: 0,
+          },
+        })),
+      ]);
+      setAccessBuckets(accessRes);
+      setItems(certRes.items);
+      setCounts(certRes.counts);
+      onQueueUpdated?.(
+        accessRes.pending.length + certRes.counts.pending + certRes.counts.readyToApprove
+      );
     } catch {
-      onNotify('Unable to load course approval queue right now.');
+      onNotify('Unable to load course access and approval queues right now.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    void loadQueue();
+    void loadAllQueues();
+    marketplaceService
+      .filterCourses({ page: 1, pageSize: 120 })
+      .then((res) => setCatalogCourses(res.courses || []))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const filteredAccessRequests = useMemo(() => {
+    const source =
+      accessFilter === 'pending'
+        ? accessBuckets.pending
+        : accessFilter === 'approved'
+        ? accessBuckets.approved
+        : accessFilter === 'rejected'
+        ? accessBuckets.rejected
+        : accessBuckets.all;
+    const q = accessSearch.trim().toLowerCase();
+    if (!q) return source;
+    return source.filter(
+      (en) =>
+        (en.studentName || '').toLowerCase().includes(q) ||
+        (en.studentEmail || '').toLowerCase().includes(q) ||
+        (en.mobileNumber || en.studentPhone || '').toLowerCase().includes(q) ||
+        (en.courseTitle || '').toLowerCase().includes(q) ||
+        (en.courseId || '').toLowerCase().includes(q) ||
+        (en.registrationNumber || '').toLowerCase().includes(q)
+    );
+  }, [accessBuckets, accessFilter, accessSearch]);
+
+  const handleApproveCourseAccess = async (en: CourseEnrollment) => {
+    setProcessingEnrollmentId(en.id);
+    try {
+      await lmsService.approveCourseAccessByAdmin({
+        enrollmentId: en.id,
+        studentId: en.studentId,
+        studentName: en.studentName || 'OpenFrame Student',
+        studentEmail: en.studentEmail || '',
+        mobileNumber: en.mobileNumber || en.studentPhone,
+        registrationNumber: en.registrationNumber,
+        courseId: en.courseId,
+        courseTitle: en.courseTitle || en.courseId,
+        feeAmount: en.feeAmount,
+        adminEmail,
+        reviewNote: 'Course access approved by Admin',
+      });
+      if (onLogActivity) {
+        await onLogActivity(
+          'Approved Course Access',
+          'course_enrollments',
+          en.id,
+          `Granted course access to ${en.studentName} (${en.studentEmail || en.studentId}) for "${en.courseTitle || en.courseId}"`
+        );
+      }
+      onNotify(`Course access unlocked for ${en.studentName} (${en.courseTitle || en.courseId}).`);
+      await loadAllQueues();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to approve course access right now.');
+    } finally {
+      setProcessingEnrollmentId(null);
+    }
+  };
+
+  const handleDeclineOrRevokeAccess = async (en: CourseEnrollment) => {
+    setProcessingEnrollmentId(en.id);
+    try {
+      await lmsService.rejectOrRevokeCourseAccessByAdmin({
+        enrollmentId: en.id,
+        studentId: en.studentId,
+        studentEmail: en.studentEmail,
+        courseTitle: en.courseTitle || en.courseId,
+        adminEmail,
+        reviewNote: 'Course access declined / revoked by Admin',
+      });
+      if (onLogActivity) {
+        await onLogActivity(
+          'Declined / Revoked Course Access',
+          'course_enrollments',
+          en.id,
+          `Declined course access for ${en.studentName} (${en.courseTitle || en.courseId})`
+        );
+      }
+      onNotify(`Updated access status for ${en.studentName} to Declined.`);
+      await loadAllQueues();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to update course access status.');
+    } finally {
+      setProcessingEnrollmentId(null);
+    }
+  };
+
+  const handleManualGrantSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = grantStudentEmail.trim().toLowerCase();
+    const cleanCourseId = grantCourseId.trim();
+    if (!cleanEmail || !cleanCourseId) {
+      onNotify('Please enter the student Google email and select or enter a Course ID.');
+      return;
+    }
+    const matchedCourse = catalogCourses.find((c) => c.id === cleanCourseId);
+    const resolvedTitle = grantCourseTitle.trim() || matchedCourse?.title || cleanCourseId;
+
+    setGrantingManual(true);
+    try {
+      const granted = await lmsService.approveCourseAccessByAdmin({
+        studentName: grantStudentName.trim() || cleanEmail.split('@')[0] || 'OpenFrame Student',
+        studentEmail: cleanEmail,
+        mobileNumber: grantMobile.replace(/\D/g, '').slice(0, 10) || undefined,
+        courseId: cleanCourseId,
+        courseTitle: resolvedTitle,
+        feeAmount: matchedCourse?.price,
+        adminEmail,
+        reviewNote: grantNote.trim() || 'Manually granted by Admin',
+      });
+      if (onLogActivity) {
+        await onLogActivity(
+          'Manually Granted Course Access',
+          'course_enrollments',
+          granted.id,
+          `Manually granted "${resolvedTitle}" to ${cleanEmail}`
+        );
+      }
+      onNotify(`Course access granted to ${cleanEmail} for "${resolvedTitle}".`);
+      setGrantStudentName('');
+      setGrantStudentEmail('');
+      setGrantMobile('');
+      setGrantCourseId('');
+      setGrantCourseTitle('');
+      setShowManualGrant(false);
+      await loadAllQueues();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to grant manual course access right now.');
+    } finally {
+      setGrantingManual(false);
+    }
+  };
 
   const filteredItems = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -162,7 +353,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
       }
       onNotify(`Course approved & official certificate issued (${issuedCertId}) for ${selectedItem.studentName}.`);
       setSelectedItem(null);
-      await loadQueue();
+      await loadAllQueues();
     } catch (err: any) {
       setModalError(err?.message || 'Unable to approve course right now. Please try again.');
     } finally {
@@ -197,7 +388,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
       }
       onNotify(`Revision feedback sent to ${selectedItem.studentName}.`);
       setSelectedItem(null);
-      await loadQueue();
+      await loadAllQueues();
     } catch (err: any) {
       setModalError(err?.message || 'Unable to send revision request.');
     } finally {
@@ -229,7 +420,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
       }
       onNotify(`Certificate ${selectedItem.certificate.certificateId} has been revoked.`);
       setSelectedItem(null);
-      await loadQueue();
+      await loadAllQueues();
     } catch (err: any) {
       setModalError(err?.message || 'Unable to revoke certificate.');
     } finally {
@@ -277,308 +468,797 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
     }
   };
 
+  const pendingCertsTotal = counts.pending + counts.readyToApprove;
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
       <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">
           <div className="w-11 h-11 rounded-2xl bg-[#123D32] text-white flex items-center justify-center shrink-0 shadow-sm">
-            <Award className="w-5 h-5" />
+            {panelMode === 'access_requests' ? (
+              <KeyRound className="w-5 h-5" />
+            ) : (
+              <Award className="w-5 h-5" />
+            )}
           </div>
           <div>
             <h2 className="text-lg font-heading font-bold text-slate-900">
-              Course Approval &amp; Certification Workflow
+              Course Access Requests &amp; Certification Approvals
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 max-w-2xl">
-              Review completed student courses, inspect module &amp; quiz verification metrics, and manually approve learners to issue official QR-verified OpenFrame certificates.
+              Approve incoming student Course Access requests with 1 click to unlock their learning workspace immediately, grant manual access by email, or review completed courses for official certification.
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadQueue()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{loading ? 'Refreshing Queue...' : 'Refresh Queue'}</span>
-        </button>
-      </div>
 
-      {/* KPI Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <button
-          type="button"
-          onClick={() => setFilter('pending')}
-          className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
-            filter === 'pending'
-              ? 'bg-amber-50 border-amber-300 ring-2 ring-amber-200'
-              : 'bg-white border-slate-200 hover:border-amber-300'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-amber-800">
-            <span>Pending Approval</span>
-            <Clock className="w-4 h-4 text-amber-600" />
-          </div>
-          <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
-            {counts.pending}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Submitted by students</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('ready')}
-          className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
-            filter === 'ready'
-              ? 'bg-blue-50 border-blue-300 ring-2 ring-blue-200'
-              : 'bg-white border-slate-200 hover:border-blue-300'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-blue-800">
-            <span>Completed &amp; Ready</span>
-            <BookOpen className="w-4 h-4 text-blue-600" />
-          </div>
-          <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
-            {counts.readyToApprove}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Eligible for direct approval</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('issued')}
-          className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
-            filter === 'issued'
-              ? 'bg-emerald-50 border-emerald-300 ring-2 ring-emerald-200'
-              : 'bg-white border-slate-200 hover:border-emerald-300'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-emerald-800">
-            <span>Approved &amp; Certified</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
-            {counts.approved}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Live QR certificates</div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('revision_revoked')}
-          className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
-            filter === 'revision_revoked'
-              ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-200'
-              : 'bg-white border-slate-200 hover:border-rose-300'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs font-bold text-rose-800">
-            <span>Revision / Revoked</span>
-            <ShieldAlert className="w-4 h-4 text-rose-600" />
-          </div>
-          <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
-            {counts.revisionOrRevoked}
-          </div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Returned or cancelled</div>
-        </button>
-      </div>
-
-      {/* Filter Tabs + Search */}
-      <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
-        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <Filter className="w-3.5 h-3.5 text-slate-400 mr-1" />
-            {(
-              [
-                { id: 'pending', label: `Pending Approval (${counts.pending})` },
-                { id: 'ready', label: `Completed Courses (${counts.readyToApprove})` },
-                { id: 'issued', label: `Approved (${counts.approved})` },
-                { id: 'revision_revoked', label: `Revision / Revoked (${counts.revisionOrRevoked})` },
-                { id: 'all', label: `All (${counts.total})` },
-              ] as Array<{ id: ApprovalFilter; label: string }>
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
-                  filter === tab.id
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="relative w-full md:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Search student, email, course, serial..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-            />
-          </div>
-        </div>
-
-        {/* Queue Table */}
-        <div className="overflow-x-auto">
-          {loading ? (
-            <div className="p-10 text-center text-xs text-slate-500">
-              Loading completed student courses and certification requests...
-            </div>
-          ) : filteredItems.length === 0 ? (
-            <div className="p-12 text-center space-y-2">
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
-                <Award className="w-6 h-6" />
-              </div>
-              <div className="text-sm font-bold text-slate-800">No records in this view</div>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                When students finish their course modules and verification quiz and submit for certification, their records will appear here for your approval.
-              </p>
-            </div>
-          ) : (
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-500 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
-                <tr>
-                  <th className="py-3.5 px-4">Student</th>
-                  <th className="py-3.5 px-4">Course &amp; Serial</th>
-                  <th className="py-3.5 px-4">Completion Metrics</th>
-                  <th className="py-3.5 px-4">Approval Status</th>
-                  <th className="py-3.5 px-4 text-right">Admin Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredItems.map((item) => (
-                  <tr key={item.key} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3.5 px-4 align-top">
-                      <div className="font-bold text-slate-900">{item.studentName}</div>
-                      {item.studentEmail && (
-                        <div className="text-[11px] text-slate-500 font-mono">{item.studentEmail}</div>
-                      )}
-                      {item.registrationNumber && (
-                        <div className="text-[10px] text-slate-400 mt-0.5">Reg: {item.registrationNumber}</div>
-                      )}
-                    </td>
-
-                    <td className="py-3.5 px-4 align-top max-w-xs">
-                      <div className="font-semibold text-slate-900 line-clamp-2">{item.courseTitle}</div>
-                      <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                        {item.courseId}
-                        {item.certificate?.certificateId ? ` · ${item.certificate.certificateId}` : ''}
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 align-top">
-                      <div className="space-y-1.5 min-w-[175px]">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-600">
-                            Lessons: <strong className="text-slate-900 tabular-nums">{item.lessonsCompleted}/{item.totalLessons}</strong>
-                          </span>
-                          <span className="font-bold text-slate-900 tabular-nums">{item.overallProgressPercent}%</span>
-                        </div>
-                        <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${
-                              item.overallProgressPercent >= 80 ? 'bg-emerald-500' : 'bg-blue-500'
-                            }`}
-                            style={{ width: `${Math.min(100, Math.max(5, item.overallProgressPercent))}%` }}
-                          />
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[10px]">
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-bold tabular-nums ${
-                              item.quizAveragePercent >= 70
-                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            Quiz: {Math.round(item.quizAveragePercent)}%
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-semibold ${
-                              item.addressVerified
-                                ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            <MapPin className="w-2.5 h-2.5" />
-                            {item.addressVerified ? 'Address Verified' : 'No Address'}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 align-top">
-                      <div className="space-y-1">
-                        {renderStatusBadge(item.approvalState)}
-                        {item.submittedAt && (
-                          <div className="text-[10px] text-slate-400">
-                            {item.approvalState === 'Issued' ? 'Approved' : 'Updated'}:{' '}
-                            {new Date(item.reviewedAt || item.submittedAt).toLocaleDateString()}
-                          </div>
-                        )}
-                        {item.adminApproverEmail && item.approvalState === 'Issued' && (
-                          <div className="text-[10px] text-emerald-700 font-medium truncate max-w-[180px]">
-                            By: {item.adminApproverEmail}
-                          </div>
-                        )}
-                      </div>
-                    </td>
-
-                    <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openReviewModal(item)}
-                          className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors cursor-pointer ${
-                            item.approvalState === 'Pending Admin Approval' ||
-                            item.approvalState === 'Ready for Approval'
-                              ? 'bg-[#123D32] hover:bg-[#0D2E25] text-white shadow-xs'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                          }`}
-                        >
-                          {item.approvalState === 'Pending Admin Approval' ||
-                          item.approvalState === 'Ready for Approval'
-                            ? 'Review & Approve'
-                            : 'Inspect'}
-                        </button>
-
-                        {item.approvalState === 'Issued' && item.certificate && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void lmsService.downloadCertificatePdf(item.certificate!)}
-                              title="Download Official Certificate PDF"
-                              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/verify-certificate/${item.certificate!.certificateId}`)}
-                              title="Open Public QR Verification Page"
-                              className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-blue-600 cursor-pointer"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {panelMode === 'access_requests' && (
+            <button
+              type="button"
+              onClick={() => setShowManualGrant((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>{showManualGrant ? 'Close Manual Grant' : 'Grant Access Manually'}</span>
+            </button>
           )}
+          <button
+            type="button"
+            onClick={() => void loadAllQueues()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{loading ? 'Refreshing...' : 'Refresh All'}</span>
+          </button>
         </div>
       </div>
 
-      {/* Review & Approval Modal */}
+      {/* Mode Switcher Tabs: Course Access Requests vs Certificate Approvals */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-xs">
+        <button
+          type="button"
+          onClick={() => setPanelMode('access_requests')}
+          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            panelMode === 'access_requests'
+              ? 'bg-[#123D32] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <KeyRound className="w-4 h-4" />
+          <span>Course Access Requests</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+              panelMode === 'access_requests'
+                ? 'bg-amber-400 text-slate-950'
+                : accessBuckets.pending.length > 0
+                ? 'bg-amber-100 text-amber-900'
+                : 'bg-slate-200 text-slate-600'
+            }`}
+          >
+            {accessBuckets.pending.length} Pending
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setPanelMode('certificates')}
+          className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            panelMode === 'certificates'
+              ? 'bg-[#123D32] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Award className="w-4 h-4" />
+          <span>Certificate Approvals</span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+              panelMode === 'certificates'
+                ? 'bg-white/20 text-white'
+                : pendingCertsTotal > 0
+                ? 'bg-blue-100 text-blue-900'
+                : 'bg-slate-200 text-slate-600'
+            }`}
+          >
+            {pendingCertsTotal} Pending
+          </span>
+        </button>
+      </div>
+
+      {/* TAB 1: COURSE ACCESS REQUESTS */}
+      {panelMode === 'access_requests' && (
+        <div className="space-y-5">
+          {/* Manual Grant Form */}
+          {showManualGrant && (
+            <form
+              onSubmit={handleManualGrantSubmit}
+              className="bg-emerald-50/70 border border-emerald-200 rounded-3xl p-5 space-y-4 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-emerald-950">
+                    Grant Course Access Manually by Student Email
+                  </h3>
+                  <p className="text-[11px] text-emerald-800 mt-0.5">
+                    Unlock any course directly for a student who contacted you via WhatsApp or Phone. When they sign in with this Google email, their course opens immediately.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowManualGrant(false)}
+                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Student Google Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={grantStudentEmail}
+                    onChange={(e) => setGrantStudentEmail(e.target.value)}
+                    placeholder="student@gmail.com"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Student Full Name</label>
+                  <input
+                    type="text"
+                    value={grantStudentName}
+                    onChange={(e) => setGrantStudentName(e.target.value)}
+                    placeholder="Student Name"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Student Mobile (Optional)</label>
+                  <input
+                    type="tel"
+                    maxLength={10}
+                    value={grantMobile}
+                    onChange={(e) => setGrantMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    placeholder="10-digit mobile"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Select Course or Enter Course ID *</label>
+                  <input
+                    type="text"
+                    required
+                    list="admin-grant-course-list"
+                    value={grantCourseId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGrantCourseId(val);
+                      const found = catalogCourses.find((c) => c.id === val);
+                      if (found) setGrantCourseTitle(found.title);
+                    }}
+                    placeholder="Pick from list or enter Course ID"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900 font-mono"
+                  />
+                  <datalist id="admin-grant-course-list">
+                    {catalogCourses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Course Title</label>
+                  <input
+                    type="text"
+                    value={grantCourseTitle}
+                    onChange={(e) => setGrantCourseTitle(e.target.value)}
+                    placeholder="Auto-filled from course ID"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Admin Note</label>
+                  <input
+                    type="text"
+                    value={grantNote}
+                    onChange={(e) => setGrantNote(e.target.value)}
+                    placeholder="e.g., UPI verified on WhatsApp"
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={grantingManual}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {grantingManual ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>{grantingManual ? 'Granting Access...' : 'Approve & Grant Course Access'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* KPI Summary Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              type="button"
+              onClick={() => setAccessFilter('pending')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                accessFilter === 'pending'
+                  ? 'bg-amber-50 border-amber-300 ring-2 ring-amber-200'
+                  : 'bg-white border-slate-200 hover:border-amber-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-amber-800">
+                <span>Pending Requests</span>
+                <Clock className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {accessBuckets.pending.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Waiting for your approval</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAccessFilter('approved')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                accessFilter === 'approved'
+                  ? 'bg-emerald-50 border-emerald-300 ring-2 ring-emerald-200'
+                  : 'bg-white border-slate-200 hover:border-emerald-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-800">
+                <span>Access Approved</span>
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {accessBuckets.approved.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Active unlocked courses</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAccessFilter('rejected')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                accessFilter === 'rejected'
+                  ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-200'
+                  : 'bg-white border-slate-200 hover:border-rose-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-rose-800">
+                <span>Declined / Revoked</span>
+                <XCircle className="w-4 h-4 text-rose-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {accessBuckets.rejected.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Access restricted</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAccessFilter('all')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                accessFilter === 'all'
+                  ? 'bg-blue-50 border-blue-300 ring-2 ring-blue-200'
+                  : 'bg-white border-slate-200 hover:border-blue-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-blue-800">
+                <span>Total Records</span>
+                <BookOpen className="w-4 h-4 text-blue-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {accessBuckets.all.length}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">All enrollments &amp; requests</div>
+            </button>
+          </div>
+
+          {/* Access Requests Table Card */}
+          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Filter className="w-3.5 h-3.5 text-slate-400 mr-1" />
+                {(
+                  [
+                    { id: 'pending', label: `Pending Requests (${accessBuckets.pending.length})` },
+                    { id: 'approved', label: `Access Approved (${accessBuckets.approved.length})` },
+                    { id: 'rejected', label: `Declined (${accessBuckets.rejected.length})` },
+                    { id: 'all', label: `All (${accessBuckets.all.length})` },
+                  ] as Array<{ id: AccessFilter; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAccessFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
+                      accessFilter === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search student, email, phone, course..."
+                  value={accessSearch}
+                  onChange={(e) => setAccessSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              {loading ? (
+                <div className="p-10 text-center text-xs text-slate-500">
+                  Loading incoming student course access requests...
+                </div>
+              ) : filteredAccessRequests.length === 0 ? (
+                <div className="p-12 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+                    <KeyRound className="w-6 h-6" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-800">No course access requests in this filter</div>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Whenever a student clicks "Contact Admin for Course Access" on any course, their request appears here immediately for 1-click approval.
+                  </p>
+                </div>
+              ) : (
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-500 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                    <tr>
+                      <th className="py-3.5 px-4">Student &amp; Contact</th>
+                      <th className="py-3.5 px-4">Requested Course</th>
+                      <th className="py-3.5 px-4">Student Note / KYC</th>
+                      <th className="py-3.5 px-4">Status</th>
+                      <th className="py-3.5 px-4 text-right">Admin Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAccessRequests.map((en) => {
+                      const isApproved = lmsService.hasVerifiedCourseAccess(en);
+                      const isPending = lmsService.isPendingCourseAccessRequest(en);
+                      const phoneDigits = String(en.mobileNumber || en.studentPhone || '').replace(/\D/g, '');
+                      const busy = processingEnrollmentId === en.id;
+
+                      return (
+                        <tr key={en.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-bold text-slate-900">{en.studentName || 'OpenFrame Student'}</div>
+                            {en.studentEmail && (
+                              <div className="text-[11px] text-slate-600 font-mono">{en.studentEmail}</div>
+                            )}
+                            {phoneDigits && (
+                              <div className="flex items-center gap-2 mt-1">
+                                <a
+                                  href={`tel:+91${phoneDigits.slice(-10)}`}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#123D32] hover:underline tabular-nums"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                  <span>{phoneDigits}</span>
+                                </a>
+                                <a
+                                  href={`https://wa.me/91${phoneDigits.slice(-10)}?text=${encodeURIComponent(
+                                    `Hello ${en.studentName || 'Student'}, regarding your OpenFrame course access request for "${en.courseTitle || en.courseId}".`
+                                  )}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold hover:bg-emerald-100"
+                                >
+                                  <MessageCircle className="w-2.5 h-2.5" />
+                                  <span>WhatsApp</span>
+                                </a>
+                              </div>
+                            )}
+                            {en.registrationNumber && (
+                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                                Reg: {en.registrationNumber}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top max-w-xs">
+                            <div className="font-semibold text-slate-900 line-clamp-2">
+                              {en.courseTitle || en.courseId}
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                              {en.courseId}
+                              {typeof en.feeAmount === 'number' && en.feeAmount > 0
+                                ? ` · ₹${en.feeAmount.toLocaleString('en-IN')}`
+                                : ''}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              Requested:{' '}
+                              {new Date(en.accessRequestedAt || en.enrolledAt || en.updatedAt || Date.now()).toLocaleString('en-IN', {
+                                day: 'numeric',
+                                month: 'short',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top max-w-[220px]">
+                            {en.accessRequestNote ? (
+                              <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200/70 text-[11px] text-amber-950">
+                                {en.accessRequestNote}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">No note attached</span>
+                            )}
+                            {(en.state || en.address) && (
+                              <div className="text-[10px] text-slate-500 mt-1 line-clamp-2">
+                                {en.address || en.state}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            {isApproved ? (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                  <ShieldCheck className="w-3 h-3" />
+                                  Access Approved
+                                </span>
+                                {en.adminApprovedBy && (
+                                  <div className="text-[10px] text-emerald-700 truncate max-w-[160px]">
+                                    By: {en.adminApprovedBy}
+                                  </div>
+                                )}
+                              </div>
+                            ) : isPending ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                                <Clock className="w-3 h-3" />
+                                Pending Access
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                                <XCircle className="w-3 h-3" />
+                                {en.status || 'Declined'}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {!isApproved && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleApproveCourseAccess(en)}
+                                  className="px-3 py-1.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  {busy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Approve &amp; Grant Access</span>
+                                </button>
+                              )}
+
+                              {en.status !== 'Rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleDeclineOrRevokeAccess(en)}
+                                  className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  {isApproved ? 'Revoke' : 'Decline'}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: CERTIFICATE APPROVALS (EXISTING WORKFLOW) */}
+      {panelMode === 'certificates' && (
+        <div className="space-y-6">
+          {/* KPI Summary Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              type="button"
+              onClick={() => setFilter('pending')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                filter === 'pending'
+                  ? 'bg-amber-50 border-amber-300 ring-2 ring-amber-200'
+                  : 'bg-white border-slate-200 hover:border-amber-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-amber-800">
+                <span>Pending Approval</span>
+                <Clock className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {counts.pending}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Submitted by students</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilter('ready')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                filter === 'ready'
+                  ? 'bg-blue-50 border-blue-300 ring-2 ring-blue-200'
+                  : 'bg-white border-slate-200 hover:border-blue-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-blue-800">
+                <span>Completed &amp; Ready</span>
+                <BookOpen className="w-4 h-4 text-blue-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {counts.readyToApprove}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Eligible for direct approval</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilter('issued')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                filter === 'issued'
+                  ? 'bg-emerald-50 border-emerald-300 ring-2 ring-emerald-200'
+                  : 'bg-white border-slate-200 hover:border-emerald-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-emerald-800">
+                <span>Approved &amp; Certified</span>
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {counts.approved}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Live QR certificates</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilter('revision_revoked')}
+              className={`text-left p-5 rounded-2xl border transition-all cursor-pointer ${
+                filter === 'revision_revoked'
+                  ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-200'
+                  : 'bg-white border-slate-200 hover:border-rose-300'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-bold text-rose-800">
+                <span>Revision / Revoked</span>
+                <ShieldAlert className="w-4 h-4 text-rose-600" />
+              </div>
+              <div className="text-2xl font-heading font-black text-slate-900 mt-2 tabular-nums">
+                {counts.revisionOrRevoked}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Returned or cancelled</div>
+            </button>
+          </div>
+
+          {/* Filter Tabs + Search */}
+          <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <Filter className="w-3.5 h-3.5 text-slate-400 mr-1" />
+                {(
+                  [
+                    { id: 'pending', label: `Pending Approval (${counts.pending})` },
+                    { id: 'ready', label: `Completed Courses (${counts.readyToApprove})` },
+                    { id: 'issued', label: `Approved (${counts.approved})` },
+                    { id: 'revision_revoked', label: `Revision / Revoked (${counts.revisionOrRevoked})` },
+                    { id: 'all', label: `All (${counts.total})` },
+                  ] as Array<{ id: ApprovalFilter; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl font-bold transition-colors cursor-pointer ${
+                      filter === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search student, email, course, serial..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+            </div>
+
+            {/* Queue Table */}
+            <div className="overflow-x-auto">
+              {loading ? (
+                <div className="p-10 text-center text-xs text-slate-500">
+                  Loading completed student courses and certification requests...
+                </div>
+              ) : filteredItems.length === 0 ? (
+                <div className="p-12 text-center space-y-2">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 mx-auto flex items-center justify-center">
+                    <Award className="w-6 h-6" />
+                  </div>
+                  <div className="text-sm font-bold text-slate-800">No records in this view</div>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    When students finish their course modules and verification quiz and submit for certification, their records will appear here for your approval.
+                  </p>
+                </div>
+              ) : (
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-500 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                    <tr>
+                      <th className="py-3.5 px-4">Student</th>
+                      <th className="py-3.5 px-4">Course &amp; Serial</th>
+                      <th className="py-3.5 px-4">Completion Metrics</th>
+                      <th className="py-3.5 px-4">Approval Status</th>
+                      <th className="py-3.5 px-4 text-right">Admin Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredItems.map((item) => (
+                      <tr key={item.key} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="font-bold text-slate-900">{item.studentName}</div>
+                          {item.studentEmail && (
+                            <div className="text-[11px] text-slate-500 font-mono">{item.studentEmail}</div>
+                          )}
+                          {item.registrationNumber && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">Reg: {item.registrationNumber}</div>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 align-top max-w-xs">
+                          <div className="font-semibold text-slate-900 line-clamp-2">{item.courseTitle}</div>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            {item.courseId}
+                            {item.certificate?.certificateId ? ` · ${item.certificate.certificateId}` : ''}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="space-y-1.5 min-w-[175px]">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-600">
+                                Lessons: <strong className="text-slate-900 tabular-nums">{item.lessonsCompleted}/{item.totalLessons}</strong>
+                              </span>
+                              <span className="font-bold text-slate-900 tabular-nums">{item.overallProgressPercent}%</span>
+                            </div>
+                            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  item.overallProgressPercent >= 80 ? 'bg-emerald-500' : 'bg-blue-500'
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(5, item.overallProgressPercent))}%` }}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-bold tabular-nums ${
+                                  item.quizAveragePercent >= 70
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                Quiz: {Math.round(item.quizAveragePercent)}%
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded font-semibold ${
+                                  item.addressVerified
+                                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                    : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                <MapPin className="w-2.5 h-2.5" />
+                                {item.addressVerified ? 'Address Verified' : 'No Address'}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="space-y-1">
+                            {renderStatusBadge(item.approvalState)}
+                            {item.submittedAt && (
+                              <div className="text-[10px] text-slate-400">
+                                {item.approvalState === 'Issued' ? 'Approved' : 'Updated'}:{' '}
+                                {new Date(item.reviewedAt || item.submittedAt).toLocaleDateString()}
+                              </div>
+                            )}
+                            {item.adminApproverEmail && item.approvalState === 'Issued' && (
+                              <div className="text-[10px] text-emerald-700 font-medium truncate max-w-[180px]">
+                                By: {item.adminApproverEmail}
+                              </div>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openReviewModal(item)}
+                              className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors cursor-pointer ${
+                                item.approvalState === 'Pending Admin Approval' ||
+                                item.approvalState === 'Ready for Approval'
+                                  ? 'bg-[#123D32] hover:bg-[#0D2E25] text-white shadow-xs'
+                                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                              }`}
+                            >
+                              {item.approvalState === 'Pending Admin Approval' ||
+                              item.approvalState === 'Ready for Approval'
+                                ? 'Review & Approve'
+                                : 'Inspect'}
+                            </button>
+
+                            {item.approvalState === 'Issued' && item.certificate && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void lmsService.downloadCertificatePdf(item.certificate!)}
+                                  title="Download Official Certificate PDF"
+                                  className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => navigate(`/verify-certificate/${item.certificate!.certificateId}`)}
+                                  title="Open Public QR Verification Page"
+                                  className="p-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-blue-600 cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Certificate Review & Approval Modal */}
       {selectedItem && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
@@ -618,7 +1298,6 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                 )}
               </div>
 
-              {/* Learner & Completion Summary Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -672,7 +1351,6 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                 </div>
               </div>
 
-              {/* Dispatch Address & KYC Record */}
               <div className="p-4 rounded-2xl border border-slate-200 bg-white space-y-1.5">
                 <div className="flex items-center gap-1.5 font-bold text-slate-800">
                   <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
@@ -712,7 +1390,6 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                 )}
               </div>
 
-              {/* Certificate Type & Admin Review Note */}
               <div className="space-y-3 pt-1">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
@@ -751,7 +1428,6 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                 </div>
               )}
 
-              {/* Action Buttons */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
                 <div className="flex flex-wrap items-center gap-2">
                   {selectedItem.certificate &&

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Link, useRouter } from '../../router/RouterContext';
 import { useAuth } from '../../context/AuthContext';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { db } from '../../services/firebase';
 import { lmsService } from '../../services/lmsService';
 import { storageService } from '../../services/storageService';
 import {
@@ -21,6 +23,8 @@ import {
   IndianRupee,
   TrendingUp,
   KeyRound,
+  CheckCircle2,
+  Loader2,
 } from 'lucide-react';
 import { RazorpayKeyPromptModal } from '../common/RazorpayKeyPromptModal';
 
@@ -90,6 +94,8 @@ export const HomeAdminStudentPanel: React.FC = () => {
   const [linkingGoogle, setLinkingGoogle] = useState<boolean>(false);
   const [linkError, setLinkError] = useState<string>('');
   const [razorpayModalOpen, setRazorpayModalOpen] = useState<boolean>(false);
+  const [approvingNotifId, setApprovingNotifId] = useState<string | null>(null);
+  const [approvalBanner, setApprovalBanner] = useState<string>('');
 
   const hasFirebaseAdminAuth = Boolean(currentUser && (adminProfile?.isActive || isSuperAdmin));
 
@@ -169,6 +175,26 @@ export const HomeAdminStudentPanel: React.FC = () => {
     loadIntelligence();
   }, [isAdminSession, hasFirebaseAdminAuth, loadIntelligence]);
 
+  // Live Firestore listener so new student Course Access Requests appear immediately on Home Admin Panel
+  useEffect(() => {
+    if (!isAdminSession || !hasFirebaseAdminAuth) return;
+    let firstSnap = true;
+    const unsubscribe = onSnapshot(
+      query(collection(db, 'course_enrollments'), limit(150)),
+      () => {
+        if (firstSnap) {
+          firstSnap = false;
+          return;
+        }
+        void loadIntelligence();
+      },
+      () => {
+        // non-blocking
+      }
+    );
+    return () => unsubscribe();
+  }, [isAdminSession, hasFirebaseAdminAuth, loadIntelligence]);
+
   const filteredStudents = useMemo(() => {
     if (!report) return [];
     const q = searchQuery.trim().toLowerCase();
@@ -208,6 +234,38 @@ export const HomeAdminStudentPanel: React.FC = () => {
       setLinkError(err?.message || 'Google admin sign-in failed. Verify you selected your admin Google account.');
     } finally {
       setLinkingGoogle(false);
+    }
+  };
+
+  const handleQuickGrantAccess = async (
+    notif: AdminStudentIntelligenceReport['notifications'][number]
+  ) => {
+    if (!notif.enrollmentId || !notif.courseId) {
+      navigate('/admin/course-approvals');
+      return;
+    }
+    setApprovingNotifId(notif.id);
+    setApprovalBanner('');
+    try {
+      await lmsService.approveCourseAccessByAdmin({
+        enrollmentId: notif.enrollmentId,
+        studentId: notif.studentId,
+        studentName: notif.studentName || 'OpenFrame Student',
+        studentEmail: notif.studentEmail || '',
+        mobileNumber: notif.studentMobile,
+        courseId: notif.courseId,
+        courseTitle: notif.courseTitle || notif.courseId,
+        adminEmail: currentUser?.email || 'akashrajnayak@gmail.com',
+        reviewNote: 'Course access approved via Home Admin Panel',
+      });
+      setApprovalBanner(
+        `Course access granted to ${notif.studentName} for "${notif.courseTitle || notif.courseId}".`
+      );
+      await loadIntelligence();
+    } catch (err: any) {
+      setApprovalBanner(err?.message || 'Unable to grant access right now. Open Course Approvals to review.');
+    } finally {
+      setApprovingNotifId(null);
     }
   };
 
@@ -261,13 +319,17 @@ export const HomeAdminStudentPanel: React.FC = () => {
 
             <Link
               to="/admin/course-approvals"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-medium text-slate-900 transition-colors whitespace-nowrap shrink-0"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                (totals.pendingCourseAccessRequests || 0) > 0
+                  ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950'
+                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-900'
+              }`}
             >
               <Award className="w-3.5 h-3.5 text-amber-600" />
-              <span>Course Approvals</span>
-              {totals.pendingCourseApprovals > 0 && (
-                <span className="font-mono tabular-nums text-amber-700 font-semibold">
-                  ({totals.pendingCourseApprovals})
+              <span>Course Access &amp; Approvals</span>
+              {(totals.pendingCourseAccessRequests || 0) + totals.pendingCourseApprovals > 0 && (
+                <span className="font-mono tabular-nums text-amber-800 font-bold">
+                  ({(totals.pendingCourseAccessRequests || 0) + totals.pendingCourseApprovals})
                 </span>
               )}
             </Link>
@@ -667,13 +729,20 @@ export const HomeAdminStudentPanel: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <Bell className="w-4 h-4 text-[#123D32]" />
                     <h3 className="text-xs font-bold text-slate-900">
-                      Registered Student Notifications
+                      Live Student &amp; Course Access Alerts
                     </h3>
                   </div>
                   <span className="text-[11px] font-mono tabular-nums text-slate-500">
                     {report?.notifications.length ?? 0} recent
                   </span>
                 </div>
+
+                {approvalBanner && (
+                  <div className="px-4 py-2.5 bg-emerald-50 border-b border-emerald-200 text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>{approvalBanner}</span>
+                  </div>
+                )}
 
                 {loading ? (
                   <div className="divide-y divide-slate-100">
@@ -686,47 +755,88 @@ export const HomeAdminStudentPanel: React.FC = () => {
                   </div>
                 ) : !report || report.notifications.length === 0 ? (
                   <div className="p-6 text-center text-xs text-slate-500">
-                    New student registrations, course enrollments, project submissions, and certificate approval requests will appear here.
+                    New course access requests, student registrations, enrollments, project submissions, and certificate requests will appear here.
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
-                    {report.notifications.slice(0, 10).map((notif) => (
-                      <button
-                        key={notif.id}
-                        type="button"
-                        onClick={() => navigate(notif.actionPath)}
-                        className="w-full px-4 py-3 text-left hover:bg-slate-50 transition-colors cursor-pointer block"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-slate-900 truncate">
-                            {notif.studentName}
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
-                            {formatRelativeTime(notif.timestamp)}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5 line-clamp-2">
-                          {notif.summary}
-                        </p>
-                        <div className="mt-1 text-[11px] text-slate-400 flex items-center gap-1.5">
-                          <span className="capitalize text-[#123D32] font-medium">
-                            {notif.kind === 'approval'
-                              ? 'Course Approval'
-                              : notif.kind === 'project'
-                              ? 'Project Submission'
-                              : notif.kind === 'enrollment'
-                              ? 'Course Enrollment'
-                              : 'Registration'}
-                          </span>
-                          {notif.studentEmail && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="truncate font-mono">{notif.studentEmail}</span>
-                            </>
+                    {report.notifications.slice(0, 12).map((notif) => {
+                      const isAccessRequest = notif.kind === 'access_request' && notif.pendingAccess;
+                      const isApproving = approvingNotifId === notif.id;
+                      return (
+                        <div
+                          key={notif.id}
+                          className={`px-4 py-3 transition-colors ${
+                            isAccessRequest ? 'bg-amber-50/50 hover:bg-amber-50' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => navigate(notif.actionPath)}
+                            className="w-full text-left cursor-pointer block"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-900 truncate">
+                                {notif.studentName}
+                              </span>
+                              <span className="text-[11px] text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
+                                {formatRelativeTime(notif.timestamp)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 mt-0.5 line-clamp-2">
+                              {notif.summary}
+                            </p>
+                            <div className="mt-1 text-[11px] text-slate-400 flex items-center gap-1.5">
+                              <span
+                                className={`font-semibold ${
+                                  isAccessRequest ? 'text-amber-800' : 'text-[#123D32]'
+                                }`}
+                              >
+                                {isAccessRequest
+                                  ? 'Course Access Request'
+                                  : notif.kind === 'approval'
+                                  ? 'Course Approval'
+                                  : notif.kind === 'project'
+                                  ? 'Project Submission'
+                                  : notif.kind === 'enrollment'
+                                  ? 'Course Enrollment'
+                                  : 'Registration'}
+                              </span>
+                              {notif.studentEmail && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate font-mono">{notif.studentEmail}</span>
+                                </>
+                              )}
+                            </div>
+                          </button>
+
+                          {isAccessRequest && notif.enrollmentId && notif.courseId && (
+                            <div className="mt-2 flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isApproving}
+                                onClick={() => void handleQuickGrantAccess(notif)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#123D32] hover:bg-[#0D2E25] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {isApproving ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <CheckCircle2 className="w-3 h-3" />
+                                )}
+                                <span>{isApproving ? 'Granting...' : 'Grant Access Now'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => navigate('/admin/course-approvals')}
+                                className="text-[11px] font-semibold text-amber-900 hover:underline cursor-pointer"
+                              >
+                                Inspect Queue
+                              </button>
+                            </div>
                           )}
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

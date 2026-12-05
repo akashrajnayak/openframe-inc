@@ -187,48 +187,132 @@ async function runSqlQuery<T = any>(sql: string, params: any[] = []): Promise<T[
   }
 }
 
+const RAZORPAY_KEY_ID_ENV_CANDIDATES = [
+  'RAZORPAY_KEY_ID',
+  'RAZORPAY_API_KEY',
+  'RAZORPAY_KEY',
+  'RAZORPAY_LIVE_KEY_ID',
+  'RAZORPAY_TEST_KEY_ID',
+  'RAZORPAY_PUBLIC_KEY',
+  'RZP_KEY_ID',
+  'RZP_KEY',
+  'RZP_API_KEY',
+  'VITE_RAZORPAY_KEY_ID',
+  'VITE_RAZORPAY_KEY',
+  'NEXT_PUBLIC_RAZORPAY_KEY_ID',
+  'NEXT_PUBLIC_RAZORPAY_KEY',
+  'REACT_APP_RAZORPAY_KEY_ID',
+];
+
+const RAZORPAY_KEY_SECRET_ENV_CANDIDATES = [
+  'RAZORPAY_KEY_SECRET',
+  'RAZORPAY_SECRET',
+  'RAZORPAY_SECRET_KEY',
+  'RAZORPAY_API_SECRET',
+  'RAZORPAY_LIVE_KEY_SECRET',
+  'RAZORPAY_TEST_KEY_SECRET',
+  'RAZORPAY_PRIVATE_KEY',
+  'RZP_KEY_SECRET',
+  'RZP_SECRET',
+  'RZP_SECRET_KEY',
+  'VITE_RAZORPAY_KEY_SECRET',
+  'VITE_RAZORPAY_SECRET',
+  'NEXT_PUBLIC_RAZORPAY_KEY_SECRET',
+];
+
+function discoverRazorpayEnvVars(): {
+  keyId: string;
+  keySecret: string;
+  webhookSecret: string;
+  keyIdEnvName: string | null;
+  keySecretEnvName: string | null;
+  detectedEnvNames: string[];
+} {
+  let keyId = '';
+  let keyIdEnvName: string | null = null;
+  for (const name of RAZORPAY_KEY_ID_ENV_CANDIDATES) {
+    const val = cleanCredentialValue(process.env[name]);
+    if (val) {
+      keyId = val;
+      keyIdEnvName = name;
+      break;
+    }
+  }
+
+  let keySecret = '';
+  let keySecretEnvName: string | null = null;
+  for (const name of RAZORPAY_KEY_SECRET_ENV_CANDIDATES) {
+    const val = cleanCredentialValue(process.env[name]);
+    if (val) {
+      keySecret = val;
+      keySecretEnvName = name;
+      break;
+    }
+  }
+
+  // Safe fallback scan for any custom env var names containing RAZORPAY or RZP
+  const detectedEnvNames: string[] = [];
+  for (const [k, rawVal] of Object.entries(process.env)) {
+    const upper = k.toUpperCase();
+    if (!upper.includes('RAZORPAY') && !upper.startsWith('RZP_') && !upper.includes('_RZP_')) {
+      continue;
+    }
+    const cleaned = cleanCredentialValue(rawVal);
+    if (!cleaned) continue;
+    detectedEnvNames.push(k);
+    if (!keyId && RAZORPAY_KEY_ID_PATTERN.test(cleaned)) {
+      keyId = cleaned;
+      keyIdEnvName = k;
+    } else if (
+      !keySecret &&
+      upper.includes('SECRET') &&
+      !upper.includes('WEBHOOK') &&
+      cleaned.length >= 8 &&
+      !RAZORPAY_KEY_ID_PATTERN.test(cleaned)
+    ) {
+      keySecret = cleaned;
+      keySecretEnvName = k;
+    }
+  }
+
+  const webhookSecret = cleanCredentialValue(
+    process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RZP_WEBHOOK_SECRET || ''
+  );
+
+  return {
+    keyId,
+    keySecret,
+    webhookSecret,
+    keyIdEnvName,
+    keySecretEnvName,
+    detectedEnvNames: detectedEnvNames.slice(0, 10),
+  };
+}
+
 export function getRazorpayEnvDiagnostics(): {
   hasKeyId: boolean;
   hasKeySecret: boolean;
   hasDatabase: boolean;
   isVercel: boolean;
+  keyIdEnvName: string | null;
+  keySecretEnvName: string | null;
+  detectedEnvNames: string[];
 } {
-  const envKeyId = cleanCredentialValue(
-    process.env.RAZORPAY_KEY_ID ||
-      process.env.RAZORPAY_API_KEY ||
-      process.env.VITE_RAZORPAY_KEY_ID ||
-      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-      ''
-  );
-  const envKeySecret = cleanCredentialValue(
-    process.env.RAZORPAY_KEY_SECRET ||
-      process.env.RAZORPAY_SECRET ||
-      process.env.RAZORPAY_API_SECRET ||
-      ''
-  );
+  const discovered = discoverRazorpayEnvVars();
   return {
-    hasKeyId: Boolean(envKeyId),
-    hasKeySecret: Boolean(envKeySecret),
+    hasKeyId: Boolean(discovered.keyId),
+    hasKeySecret: Boolean(discovered.keySecret),
     hasDatabase: isSqlConfigured(),
     isVercel: Boolean(process.env.VERCEL),
+    keyIdEnvName: discovered.keyIdEnvName,
+    keySecretEnvName: discovered.keySecretEnvName,
+    detectedEnvNames: discovered.detectedEnvNames,
   };
 }
 
 function resolveFromEnvironment(): ActiveRazorpayCredentials {
-  const envKeyId = cleanCredentialValue(
-    process.env.RAZORPAY_KEY_ID ||
-      process.env.RAZORPAY_API_KEY ||
-      process.env.VITE_RAZORPAY_KEY_ID ||
-      process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ||
-      ''
-  );
-  const envKeySecret = cleanCredentialValue(
-    process.env.RAZORPAY_KEY_SECRET ||
-      process.env.RAZORPAY_SECRET ||
-      process.env.RAZORPAY_API_SECRET ||
-      ''
-  );
-  const envWebhookSecret = cleanCredentialValue(process.env.RAZORPAY_WEBHOOK_SECRET || '');
+  const { keyId: envKeyId, keySecret: envKeySecret, webhookSecret: envWebhookSecret } =
+    discoverRazorpayEnvVars();
 
   if (envKeyId && envKeySecret) {
     return {

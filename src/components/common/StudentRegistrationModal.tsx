@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   GraduationCap,
@@ -14,15 +14,13 @@ import {
   IdCard,
   BookOpen,
   Loader2,
-  CreditCard,
-  ExternalLink,
+  MessageCircle,
+  Clock,
   RefreshCw,
-  KeyRound,
-  Lock,
+  Send,
 } from 'lucide-react';
 import { useRouter } from '../../router/RouterContext';
 import { useAuth } from '../../context/AuthContext';
-import { submitStudentRegistration } from '../../services/firebase';
 import { lmsService } from '../../services/lmsService';
 import { marketplaceService, cacheYouTubeCourse } from '../../services/marketplaceService';
 import { standaloneMockService } from '../../services/standaloneMockService';
@@ -34,16 +32,11 @@ import {
   formatInr,
 } from '../../utils/pricingEngine';
 import {
-  fetchLiveRazorpayConfig,
-  launchLiveRazorpayPayment,
-  createRazorpayPaymentLink,
-  checkRazorpayPaymentLinkStatus,
-  isRunningInEmbeddedIframe,
-  type LiveRazorpayConfig,
-  type HostedRazorpayPaymentLink,
-} from '../../services/razorpayCheckoutService';
+  ADMIN_CONTACT_PHONE_DISPLAY,
+  ADMIN_CONTACT_TEL_HREF,
+  buildAdminAccessWhatsAppUrl,
+} from '../../utils/adminContact';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import { RazorpayKeyPromptModal } from './RazorpayKeyPromptModal';
 import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 
 interface StudentRegistrationModalProps {
@@ -64,20 +57,9 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   courseCategory = 'Information Technology',
 }) => {
   const { navigate } = useRouter();
-  const { currentUser, studentProfile, isSuperAdmin } = useAuth();
+  const { currentUser, studentProfile } = useAuth();
 
-  // Razorpay state
-  const [razorpayConfig, setRazorpayConfig] = useState<LiveRazorpayConfig | null>(null);
-  const [loadingGateway, setLoadingGateway] = useState(false);
-  const [hostedLink, setHostedLink] = useState<HostedRazorpayPaymentLink | null>(null);
-  const [creatingLink, setCreatingLink] = useState(false);
-  const [checkingLinkStatus, setCheckingLinkStatus] = useState(false);
-  const [keySetupOpen, setKeySetupOpen] = useState(false);
-  const [verifiedPaymentId, setVerifiedPaymentId] = useState('');
-  const pollTimerRef = useRef<number | null>(null);
-  const embeddedIframe = useMemo(() => isRunningInEmbeddedIframe(), []);
-
-  // Student KYC Form fields
+  // Optional Student KYC Form fields
   const [fullName, setFullName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
   const [alternativeMobileNumber, setAlternativeMobileNumber] = useState('');
@@ -97,16 +79,17 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   const [guardianConsentAccepted, setGuardianConsentAccepted] = useState(false);
   const [currentQualification, setCurrentQualification] = useState('College / Engineering Student');
   const [schoolCollegeName, setSchoolCollegeName] = useState('');
-  const [preferredLearningMode, setPreferredLearningMode] = useState<
-    'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'
-  >('Hybrid / Practical Labs');
+  const [accessNote, setAccessNote] = useState('');
   const [consentAccepted, setConsentAccepted] = useState(true);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [checkingApproval, setCheckingApproval] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [statusNotice, setStatusNotice] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [isApproved, setIsApproved] = useState(false);
   const [resolvedRegId, setResolvedRegId] = useState('');
-  const [unlockedCourseId, setUnlockedCourseId] = useState('');
+  const [resolvedCourseId, setResolvedCourseId] = useState('');
 
   const pricing = useMemo(
     () =>
@@ -118,29 +101,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     [courseId, courseTitle, courseCategory]
   );
 
-  const loadRazorpayGateway = async () => {
-    setLoadingGateway(true);
-    try {
-      const cfg = await fetchLiveRazorpayConfig();
-      setRazorpayConfig(cfg);
-    } finally {
-      setLoadingGateway(false);
-    }
-  };
-
   useEffect(() => {
-    if (!isOpen) {
-      if (pollTimerRef.current) {
-        window.clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      return;
-    }
+    if (!isOpen) return;
     setErrorMsg('');
+    setStatusNotice('');
     setIsSubmitted(false);
-    setHostedLink(null);
-    setVerifiedPaymentId('');
-    void loadRazorpayGateway();
+    setIsApproved(false);
+    setAccessNote('');
 
     const activeUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
     const localProfile = standaloneMockService.getUserData(activeUid);
@@ -159,42 +126,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     setPincode(studentProfile?.pincode || '');
     setSchoolCollegeName(studentProfile?.institution || '');
   }, [isOpen, currentUser, studentProfile]);
-
-  useEffect(() => {
-    if (!isOpen || !hostedLink || isSubmitted) {
-      if (pollTimerRef.current) {
-        window.clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      return;
-    }
-    pollTimerRef.current = window.setInterval(async () => {
-      try {
-        const status = await checkRazorpayPaymentLinkStatus(hostedLink.paymentLinkId);
-        if (status.paid && status.paymentId) {
-          if (pollTimerRef.current) {
-            window.clearInterval(pollTimerRef.current);
-            pollTimerRef.current = null;
-          }
-          await finalizePaidRegistration({
-            orderId: status.orderId || hostedLink.paymentLinkId,
-            paymentId: status.paymentId,
-            amountInr: status.amountPaidInr || hostedLink.amountInr || pricing.finalPriceInr,
-            verifiedAt: status.verifiedAt || new Date().toISOString(),
-          });
-        }
-      } catch {
-        // transient poll error
-      }
-    }, 5000);
-    return () => {
-      if (pollTimerRef.current) {
-        window.clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, hostedLink, isSubmitted]);
 
   const computeAge = (dateStr: string): number | null => {
     if (!dateStr) return null;
@@ -235,23 +166,22 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
       return 'Guardian mobile number must be 10 digits (or leave it blank).';
     }
     if (!consentAccepted) {
-      return 'Please accept the Razorpay checkout and DPDP Act 2023 consent checkbox.';
-    }
-    if (!razorpayConfig?.configured) {
-      return (
-        razorpayConfig?.note ||
-        'Razorpay payment gateway is not configured yet. Ask the Super Admin to insert Razorpay API keys.'
-      );
+      return 'Please accept the DPDP Act 2023 consent checkbox.';
     }
     return null;
   };
 
-  const finalizePaidRegistration = async (receipt: {
-    orderId: string;
-    paymentId: string;
-    amountInr: number;
-    verifiedAt: string;
-  }) => {
+  const handleSubmitAccessRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setStatusNotice('');
+
+    const validationError = validateForm();
+    if (validationError) {
+      setErrorMsg(validationError);
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const cleanName =
@@ -291,22 +221,17 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         parentMobile: parentMobile.replace(/\D/g, '').slice(0, 10) || undefined,
         isMinor,
         guardianConsentAccepted: isMinor ? guardianConsentAccepted : undefined,
-        preferredLearningMode,
+        preferredLearningMode: 'Contact Admin Course Access' as const,
         consentAccepted: true,
       };
 
-      storageService.saveStudentRegistration(registrationPayload);
-      await submitStudentRegistration({
-        ...registrationPayload,
-        registeredAt: new Date().toISOString(),
-        status: 'Enrolled',
-      }).catch(() => {});
+      storageService.saveStudentRegistration(registrationPayload as any);
 
       let targetCourse = courseId ? await marketplaceService.getCourseById(courseId).catch(() => null) : null;
       if (!targetCourse) {
         const safeId =
           courseId ||
-          (videoId ? `yt-${videoId}` : `rzp-${courseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`);
+          (videoId ? `yt-${videoId}` : `req-${courseTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`);
         targetCourse = {
           id: safeId,
           title: courseTitle,
@@ -318,7 +243,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           duration: 'Self-Paced',
           estimatedHours: 6,
           pricingTier: pricing.pricingTier,
-          price: receipt.amountInr,
+          price: pricing.finalPriceInr,
           marketBenchmarkPrice: pricing.marketBenchmarkPriceInr,
           discountPercent: pricing.discountPercent,
           isFree: false,
@@ -334,7 +259,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           certificateEligibility: true,
           thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
           imageUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '',
-          shortDesc: `Razorpay verified course: ${courseTitle}`,
+          shortDesc: `Admin-approved course: ${courseTitle}`,
           description: `Structured learning workspace for ${courseTitle}.`,
           learningObjectives: ['Complete guided modules', 'Pass verification quiz', 'Earn official certificate'],
           targetAudience: 'Students and self-paced learners',
@@ -360,171 +285,68 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         }
       }
 
-      if (targetCourse) {
-        const { enrollment } = await lmsService.enrollStudentInCourse(
-          targetCourse,
-          {
-            uid: learnerUid,
-            fullName: cleanName,
-            email: cleanEmail,
-            registrationNumber: regNo,
-            studentIdNumber: studentIdNumber.trim() || undefined,
-            dob: dob || undefined,
-            city: city.trim(),
-            district: (district || city).trim(),
-            institution: schoolCollegeName.trim() || undefined,
-            degreeOrClass: currentQualification,
-            parentName: parentName.trim() || undefined,
-            parentMobile: parentMobile.replace(/\D/g, '').slice(0, 10) || undefined,
-            consentAccepted: true,
-            addressDetails: {
-              homeAddress: homeAddress.trim(),
-              flatNumber: houseNumber.trim() || undefined,
-              streetAddress: streetAddress.trim(),
-              pincode: cleanPin,
-              mobileNumber: cleanMobile,
-              alternativeMobileNumber: cleanAltMobile || undefined,
-              state: state.trim(),
-            },
+      const { enrollment, alreadyApproved } = await lmsService.submitCourseAccessRequest(
+        targetCourse as any,
+        {
+          uid: learnerUid,
+          fullName: cleanName,
+          email: cleanEmail,
+          registrationNumber: regNo,
+          studentIdNumber: studentIdNumber.trim() || undefined,
+          dob: dob || undefined,
+          city: city.trim() || undefined,
+          district: (district || city).trim() || undefined,
+          institution: schoolCollegeName.trim() || undefined,
+          degreeOrClass: currentQualification,
+          parentName: parentName.trim() || undefined,
+          parentMobile: parentMobile.replace(/\D/g, '').slice(0, 10) || undefined,
+          consentAccepted: true,
+          addressDetails: {
+            homeAddress: homeAddress.trim() || undefined,
+            flatNumber: houseNumber.trim() || undefined,
+            streetAddress: streetAddress.trim() || undefined,
+            pincode: cleanPin || undefined,
+            mobileNumber: cleanMobile || undefined,
+            alternativeMobileNumber: cleanAltMobile || undefined,
+            state: state.trim() || undefined,
           },
-          'Paid',
-          receipt.amountInr,
-          {
-            razorpayOrderId: receipt.orderId,
-            razorpayPaymentId: receipt.paymentId,
-            paymentGateway: 'Razorpay',
-            verifiedAt: receipt.verifiedAt,
-          }
-        );
-        setResolvedRegId(enrollment.registrationNumber || regNo);
-        setUnlockedCourseId(targetCourse.id);
-      } else {
-        setResolvedRegId(regNo);
-      }
+        },
+        accessNote.trim() || undefined
+      );
 
-      setVerifiedPaymentId(receipt.paymentId);
-      setHostedLink(null);
+      setResolvedRegId(enrollment.registrationNumber || regNo);
+      setResolvedCourseId(targetCourse?.id || courseId);
+      setIsApproved(alreadyApproved);
       setIsSubmitted(true);
     } catch (err: any) {
       setErrorMsg(
-        err?.message ||
-          `Payment ${receipt.paymentId} succeeded, but finalizing registration failed. Contact Admin with your Payment ID.`
+        err?.message || 'Could not send your course access request right now. Please contact Admin directly via WhatsApp or Call.'
       );
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handlePayAndRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg('');
-
-    const validationError = validateForm();
-    if (validationError) {
-      setErrorMsg(validationError);
-      return;
-    }
-
-    setIsSubmitting(true);
+  const handleCheckApprovalStatus = async () => {
+    setCheckingApproval(true);
+    setStatusNotice('');
     try {
       const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-      const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
-      const verified = await launchLiveRazorpayPayment({
-        amountInr: pricing.finalPriceInr,
-        courseId: courseId || undefined,
-        courseTitle,
-        userId: learnerUid,
-        purpose: `Course Registration: ${courseTitle}`,
-        description: `OpenFrame Education — ${courseTitle}`,
-        customerName: fullName.trim(),
-        customerEmail: emailAddress.trim(),
-        customerPhone: cleanMobile,
-        notes: {
-          courseTitle: courseTitle.slice(0, 120),
-          studentName: fullName.trim().slice(0, 100),
-          state: state.trim().slice(0, 60),
-        },
-      });
-
-      await finalizePaidRegistration({
-        orderId: verified.orderId,
-        paymentId: verified.paymentId,
-        amountInr: pricing.finalPriceInr,
-        verifiedAt: verified.verifiedAt,
-      });
-    } catch (err: any) {
-      if (err?.code === 'PAYMENT_CANCELLED') {
-        setErrorMsg(
-          'Razorpay checkout was closed before payment completed. Retry or use the Official Razorpay Payment Page button below.'
-        );
+      const lookupEmail = (emailAddress || currentUser?.email || studentProfile?.email || '').trim() || undefined;
+      const list = await lmsService.getStudentEnrollments(learnerUid, lookupEmail);
+      const targetId = (resolvedCourseId || courseId).toLowerCase();
+      const approved = list.find(
+        (e) => e.courseId.toLowerCase() === targetId && lmsService.hasVerifiedCourseAccess(e)
+      );
+      if (approved) {
+        setIsApproved(true);
       } else {
-        setErrorMsg(
-          err?.message ||
-            'Unable to open Razorpay Checkout. Try the Official Razorpay Payment Link option below.'
-        );
+        setStatusNotice('Still pending Admin approval. Message or call Admin below for immediate activation.');
       }
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCreateHostedLink = async () => {
-    setErrorMsg('');
-    const validationError = validateForm();
-    if (validationError) {
-      setErrorMsg(validationError);
-      return;
-    }
-
-    setCreatingLink(true);
-    try {
-      const learnerUid = currentUser?.uid || standaloneMockService.getActiveLearner().uid;
-      const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
-      const link = await createRazorpayPaymentLink({
-        amountInr: pricing.finalPriceInr,
-        courseId: courseId || undefined,
-        courseTitle,
-        userId: learnerUid,
-        purpose: `Course Registration: ${courseTitle}`,
-        description: `OpenFrame Education — ${courseTitle}`,
-        customerName: fullName.trim(),
-        customerEmail: emailAddress.trim(),
-        customerPhone: cleanMobile,
-        notes: {
-          courseTitle: courseTitle.slice(0, 120),
-          studentName: fullName.trim().slice(0, 100),
-          state: state.trim().slice(0, 60),
-        },
-      });
-      setHostedLink(link);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to generate Razorpay Payment Link.');
+    } catch {
+      setStatusNotice('Unable to check status right now. Try again in a moment.');
     } finally {
-      setCreatingLink(false);
-    }
-  };
-
-  const handleVerifyHostedLink = async () => {
-    if (!hostedLink) return;
-    setErrorMsg('');
-    setCheckingLinkStatus(true);
-    try {
-      const status = await checkRazorpayPaymentLinkStatus(hostedLink.paymentLinkId);
-      if (status.paid && status.paymentId) {
-        await finalizePaidRegistration({
-          orderId: status.orderId || hostedLink.paymentLinkId,
-          paymentId: status.paymentId,
-          amountInr: status.amountPaidInr || hostedLink.amountInr || pricing.finalPriceInr,
-          verifiedAt: status.verifiedAt || new Date().toISOString(),
-        });
-      } else {
-        setErrorMsg(
-          `Payment status is currently "${status.status}". Complete payment on Razorpay and click Verify again.`
-        );
-      }
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to check Razorpay payment status.');
-    } finally {
-      setCheckingLinkStatus(false);
+      setCheckingApproval(false);
     }
   };
 
@@ -532,6 +354,23 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     .map((s) => (s || '').trim())
     .filter(Boolean)
     .join(', ');
+
+  const contactContext = {
+    studentName: fullName.trim() || currentUser?.displayName || undefined,
+    studentEmail: emailAddress.trim() || currentUser?.email || undefined,
+    registrationNumber: resolvedRegId || studentProfile?.registrationNumber || undefined,
+    studentIdNumber: studentIdNumber.trim() || undefined,
+    mobileNumber: mobileNumber.trim() || undefined,
+    address: fullAddressSummary || undefined,
+    state: state.trim() || undefined,
+    pincode: pincode.trim() || undefined,
+    courseTitle,
+    courseId: resolvedCourseId || courseId || undefined,
+    feeAmountInr: pricing.finalPriceInr,
+    note: accessNote.trim() || undefined,
+  };
+
+  const directWhatsAppUrl = buildAdminAccessWhatsAppUrl(contactContext);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
@@ -544,13 +383,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
               <GraduationCap className="w-4 h-4" />
-              <span>OpenFrame Student Enrollment · Verified Razorpay Checkout</span>
+              <span>OpenFrame Course Access · Contact Admin</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold mt-1 text-white truncate">
               {courseTitle}
             </h2>
             <p className="text-xs text-emerald-100/90 mt-1">
-              Complete your Student KYC details and pay {formatInr(pricing.finalPriceInr)} via Razorpay (90% OpenFrame Grant) to unlock your course immediately.
+              Submit your access request ({formatInr(pricing.finalPriceInr)} · 90% OpenFrame Grant) to notify Admin directly and unlock your course.
             </p>
           </div>
           <button
@@ -566,28 +405,42 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
         <div className="p-6 max-h-[78vh] overflow-y-auto">
           {isSubmitted ? (
             <div className="space-y-5">
-              <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3">
+              <div
+                className={`p-5 rounded-2xl border space-y-3 ${
+                  isApproved ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
+                }`}
+              >
                 <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                    <CheckCircle2 className="w-6 h-6" />
+                  <div
+                    className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                      isApproved ? 'bg-emerald-600' : 'bg-amber-600'
+                    }`}
+                  >
+                    {isApproved ? <CheckCircle2 className="w-6 h-6" /> : <Clock className="w-5 h-5" />}
                   </div>
                   <div className="space-y-1">
-                    <h3 className="text-base font-bold text-emerald-950">
-                      Razorpay Payment Verified &amp; Enrollment Active!
+                    <h3
+                      className={`text-base font-bold ${
+                        isApproved ? 'text-emerald-950' : 'text-amber-950'
+                      }`}
+                    >
+                      {isApproved
+                        ? 'Course Access Approved & Active!'
+                        : 'Course Access Request Sent to Admin!'}
                     </h3>
-                    <p className="text-xs text-emerald-800 leading-relaxed">
-                      Your Razorpay payment and Student KYC details have been verified and recorded. Your course is now unlocked.
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        isApproved ? 'text-emerald-800' : 'text-amber-900'
+                      }`}
+                    >
+                      {isApproved
+                        ? 'Admin has approved your course access. Open your Course Learning Workspace now.'
+                        : 'Admin has been notified of your request. Contact Admin directly via WhatsApp or Call below for immediate approval.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-xl border border-emerald-200/80 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Razorpay Payment ID
-                    </span>
-                    <span className="font-mono font-bold text-emerald-800">{verifiedPaymentId}</span>
-                  </div>
+                <div className="bg-white rounded-xl border border-slate-200/80 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                       Student Registration ID
@@ -596,37 +449,63 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Course Fee (90% Grant)
+                    </span>
+                    <span className="font-bold text-slate-900 tabular-nums">
+                      {formatInr(pricing.finalPriceInr)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                       Student Name
                     </span>
-                    <span className="font-semibold text-slate-900">{fullName}</span>
+                    <span className="font-semibold text-slate-900">
+                      {fullName || currentUser?.displayName || 'OpenFrame Learner'}
+                    </span>
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
                       Mobile Number
                     </span>
-                    <span className="font-semibold text-slate-900 tabular-nums">{mobileNumber}</span>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Address &amp; State
+                    <span className="font-semibold text-slate-900 tabular-nums">
+                      {mobileNumber || 'Not provided'}
                     </span>
-                    <span className="text-slate-700">{fullAddressSummary}</span>
                   </div>
                 </div>
 
+                {statusNotice && (
+                  <div className="p-3 rounded-xl bg-white border border-amber-200 text-xs text-amber-900 font-medium">
+                    {statusNotice}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  {unlockedCourseId && (
+                  {isApproved && resolvedCourseId ? (
                     <button
                       type="button"
                       onClick={() => {
                         onClose();
-                        navigate(`/learn/${encodeURIComponent(unlockedCourseId)}?autoplay=1`);
+                        navigate(`/learn/${encodeURIComponent(resolvedCourseId)}?autoplay=1`);
                       }}
                       className="px-5 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                     >
                       <BookOpen className="w-4 h-4" />
                       <span>Start Learning Now</span>
                       <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleCheckApprovalStatus}
+                      disabled={checkingApproval}
+                      className="px-4 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {checkingApproval ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Check Approval Status</span>
                     </button>
                   )}
                   <button
@@ -643,29 +522,19 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
               </div>
 
               <AdminCertificateContactCard
+                mode={isApproved ? 'certificate' : 'course_access'}
                 compact
-                context={{
-                  studentName: fullName,
-                  studentEmail: emailAddress,
-                  registrationNumber: resolvedRegId,
-                  studentIdNumber: studentIdNumber.trim() || undefined,
-                  mobileNumber,
-                  address: fullAddressSummary,
-                  state,
-                  pincode,
-                  courseTitle,
-                  courseId: unlockedCourseId || courseId,
-                }}
+                context={contactContext}
               />
             </div>
           ) : (
-            <form onSubmit={handlePayAndRegister} className="space-y-5 text-xs">
-              {/* Fee & Razorpay Gateway Status Banner */}
-              <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-blue-50/70 border border-emerald-200/80 space-y-2">
+            <form onSubmit={handleSubmitAccessRequest} className="space-y-5 text-xs">
+              {/* Fee & Contact Admin Banner */}
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-amber-50/60 border border-emerald-200/80 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[#123D32]">
-                      {pricing.bandLabel} · Verified Razorpay Checkout
+                      {pricing.bandLabel} · Contact Admin for Course Access
                     </div>
                     <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
                       <span className="text-2xl font-extrabold text-slate-900">
@@ -679,143 +548,47 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       </span>
                     </div>
                   </div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Direct Admin Approval</span>
+                  </span>
+                </div>
 
-                  <div className="flex items-center gap-2">
-                    {loadingGateway ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-600">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>Checking Razorpay...</span>
-                      </span>
-                    ) : razorpayConfig?.authFailed ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-[11px] font-bold text-rose-900">
-                        <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
-                        <span>Razorpay Auth Failed (401)</span>
-                      </span>
-                    ) : razorpayConfig?.configured && razorpayConfig?.authVerified ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                        <span>
-                          Razorpay {(razorpayConfig.mode || 'live').toUpperCase()} Verified
-                        </span>
-                      </span>
-                    ) : razorpayConfig?.configured ? (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                        <span>Razorpay Ready</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900">
-                        <AlertCircle className="w-3.5 h-3.5 text-amber-700" />
-                        <span>Keys Needed</span>
-                      </span>
-                    )}
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <a
+                    href={directWhatsAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>WhatsApp Admin</span>
+                  </a>
+                  <a
+                    href={ADMIN_CONTACT_TEL_HREF}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-[11px] font-bold transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-[#123D32]" />
+                    <span>Call {ADMIN_CONTACT_PHONE_DISPLAY}</span>
+                  </a>
+                </div>
+              </div>
 
-                    {isSuperAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => setKeySetupOpen(true)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        <KeyRound className="w-3 h-3 text-emerald-300" />
-                        <span>
-                          {razorpayConfig?.authFailed
-                            ? 'Fix Razorpay Keys'
-                            : razorpayConfig?.configured
-                            ? 'Update Keys'
-                            : 'Insert Keys'}
-                        </span>
-                      </button>
-                    )}
+              {!currentUser && (
+                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-slate-900">
+                      Sign in with Google (Recommended)
+                    </div>
+                    <p className="text-[11px] text-slate-600">
+                      Sign in so Admin approval unlocks this course automatically on your account.
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <GoogleSignInButton variant="compact" label="Sign in with Google" />
                   </div>
                 </div>
-                {/* Active Razorpay Public Key Readout */}
-                {!loadingGateway && razorpayConfig && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/90 border border-emerald-200/80 text-[11px]">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <KeyRound className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
-                      <span className="font-semibold text-slate-600">Razorpay Payment Key:</span>
-                      <span className="font-mono font-bold text-slate-900 truncate">
-                        {razorpayConfig.keyId || 'Not configured'}
-                      </span>
-                    </div>
-                    {razorpayConfig.keyId && (
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                          razorpayConfig.authFailed
-                            ? 'bg-rose-100 text-rose-800'
-                            : razorpayConfig.mode === 'test'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}
-                      >
-                        {(razorpayConfig.mode || 'live').toUpperCase()}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {(razorpayConfig?.authFailed || (!loadingGateway && razorpayConfig && !razorpayConfig.configured)) && (
-                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2">
-                    <div className="font-bold">
-                      {razorpayConfig?.authFailed
-                        ? 'Saved Razorpay API keys failed authentication (401 Unauthorized)'
-                        : 'Razorpay Payment Gateway Keys Required'}
-                    </div>
-                    <p className="leading-relaxed">
-                      {razorpayConfig?.authFailed ? (
-                        <>
-                          The configured Key ID{' '}
-                          {razorpayConfig.keyId ? (
-                            <span className="font-mono font-bold bg-rose-100 px-1.5 py-0.5 rounded">
-                              {razorpayConfig.keyId}
-                            </span>
-                          ) : razorpayConfig.keyIdPrefix ? (
-                            `(${razorpayConfig.keyIdPrefix}…)`
-                          ) : null}{' '}
-                          and its Key Secret do not match or were regenerated in Razorpay Dashboard.
-                        </>
-                      ) : (
-                        razorpayConfig?.note ||
-                        'Configure a valid Razorpay Key ID and Key Secret to enable live course checkout.'
-                      )}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      {isSuperAdmin ? (
-                        <button
-                          type="button"
-                          onClick={() => setKeySetupOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-emerald-300" />
-                          <span>
-                            {razorpayConfig?.authFailed ? 'Fix Razorpay Keys Now' : 'Insert Razorpay Keys'}
-                          </span>
-                        </button>
-                      ) : (
-                        <>
-                          <GoogleSignInButton
-                            role="admin"
-                            variant="compact"
-                            label="Super Admin Sign In to Fix Keys"
-                            onSuccess={() => setKeySetupOpen(true)}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              navigate('/admin/razorpay');
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-300 text-rose-900 text-[11px] font-bold cursor-pointer"
-                          >
-                            <KeyRound className="w-3.5 h-3.5" />
-                            <span>Open Admin Razorpay Setup</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
+              )}
 
               {errorMsg && (
                 <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-medium flex items-start gap-2">
@@ -832,7 +605,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     <span>1. Student KYC Identity &amp; Contact</span>
                   </div>
                   <span className="text-[10px] font-semibold normal-case text-slate-400">
-                    Optional — you can proceed directly to Razorpay
+                    Optional
                   </span>
                 </div>
 
@@ -863,7 +636,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Phone className="w-3 h-3 text-slate-400" />
-                      <span>Mobile Number (10 Digits)</span>
+                      <span>Mobile / WhatsApp Number</span>
                     </label>
                     <input
                       type="tel"
@@ -871,7 +644,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       maxLength={10}
                       value={mobileNumber}
                       onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                      placeholder="10-digit primary mobile"
+                      placeholder="10-digit mobile"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
@@ -911,6 +684,39 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                       type="date"
                       value={dob}
                       onChange={(e) => setDob(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Current Qualification</label>
+                    <input
+                      type="text"
+                      value={currentQualification}
+                      onChange={(e) => setCurrentQualification(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Preferred Language</label>
+                    <select
+                      value={preferredLanguage}
+                      onChange={(e) => setPreferredLanguage(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
+                    >
+                      {SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES.map((lang) => (
+                        <option key={lang.code} value={lang.label}>
+                          {lang.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-slate-700 mb-1">School / College / Company</label>
+                    <input
+                      type="text"
+                      value={schoolCollegeName}
+                      onChange={(e) => setSchoolCollegeName(e.target.value)}
+                      placeholder="Institution or workplace name"
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
                     />
                   </div>
@@ -1010,205 +816,99 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 </div>
               </div>
 
-              {/* Section 3: Academic Preferences */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">School / College / Company</label>
-                  <input
-                    type="text"
-                    value={schoolCollegeName}
-                    onChange={(e) => setSchoolCollegeName(e.target.value)}
-                    placeholder="Institution name"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Current Qualification / Class</label>
-                  <input
-                    type="text"
-                    value={currentQualification}
-                    onChange={(e) => setCurrentQualification(e.target.value)}
-                    placeholder="e.g., B.Tech, Class 12, Graduate"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Preferred Language</label>
-                  <select
-                    value={preferredLanguage}
-                    onChange={(e) => setPreferredLanguage(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
-                  >
-                    {SUPPORTED_MULTILINGUAL_SEARCH_LANGUAGES.map((lang) => (
-                      <option key={lang.code} value={lang.label}>
-                        {lang.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">Preferred Learning Mode</label>
-                  <select
-                    value={preferredLearningMode}
-                    onChange={(e) =>
-                      setPreferredLearningMode(
-                        e.target.value as 'Online Live Classes' | 'Recorded Lessons' | 'Hybrid / Practical Labs'
-                      )
-                    }
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
-                  >
-                    <option value="Hybrid / Practical Labs">Hybrid / Practical Labs</option>
-                    <option value="Recorded Lessons">Recorded Lessons (Self-Paced)</option>
-                    <option value="Online Live Classes">Online Live Classes</option>
-                  </select>
-                </div>
-              </div>
-
               {isMinor && (
-                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2.5">
-                  <div className="font-bold text-amber-900">
-                    Parent / Guardian Consent (Optional)
-                  </div>
+                <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="text"
-                      value={parentName}
-                      onChange={(e) => setParentName(e.target.value)}
-                      placeholder="Guardian Full Name"
-                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900"
-                    />
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      maxLength={10}
-                      value={parentMobile}
-                      onChange={(e) => setParentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                      placeholder="Guardian 10-Digit Mobile"
-                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900 tabular-nums"
-                    />
+                    <div>
+                      <label className="block font-bold text-amber-950 mb-1">Parent / Guardian Name</label>
+                      <input
+                        type="text"
+                        value={parentName}
+                        onChange={(e) => setParentName(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-amber-950 mb-1">Guardian Mobile</label>
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={parentMobile}
+                        onChange={(e) => setParentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                        className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900 tabular-nums"
+                      />
+                    </div>
                   </div>
-                  <label className="flex items-start gap-2 cursor-pointer">
+                  <label className="flex items-center gap-2 text-[11px] text-amber-900 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={guardianConsentAccepted}
                       onChange={(e) => setGuardianConsentAccepted(e.target.checked)}
-                      className="mt-0.5 rounded border-amber-400 text-[#123D32]"
+                      className="rounded border-amber-300"
                     />
-                    <span className="text-[11px] text-amber-900">
-                      I am the parent / legal guardian and approve this minor learner&apos;s enrollment.
-                    </span>
+                    <span>Parent / guardian approves enrollment for this learner.</span>
                   </label>
                 </div>
               )}
 
-              <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Note / UPI Reference for Admin (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={accessNote}
+                  onChange={(e) => setAccessNote(e.target.value)}
+                  placeholder="Optional note or payment reference for Admin..."
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white resize-none"
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={consentAccepted}
                   onChange={(e) => setConsentAccepted(e.target.checked)}
-                  className="mt-0.5 rounded border-slate-300 text-[#123D32]"
+                  className="mt-0.5 rounded border-slate-300 text-[#123D32] focus:ring-[#123D32]"
                 />
-                <span className="text-[11px] text-slate-700 leading-relaxed">
-                  I agree to complete secure Razorpay checkout ({formatInr(pricing.finalPriceInr)}) and store my Student KYC details for course access and certification under the DPDP Act 2023.
+                <span className="text-[11px] text-slate-600 leading-relaxed">
+                  I consent to sending my course access request to OpenFrame Admin (DPDP Act 2023 compliant) for course activation and certificate records.
                 </span>
               </label>
 
-              {/* Hosted Razorpay Link Block */}
-              {hostedLink && (
-                <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 space-y-3">
-                  <div>
-                    <div className="text-xs font-bold text-blue-950">
-                      Official Razorpay Payment Page Ready ({formatInr(hostedLink.amountInr)})
-                    </div>
-                    <p className="text-[11px] text-blue-800 mt-0.5">
-                      Open the Razorpay payment page in a new tab. Once paid, your course unlocks automatically.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href={hostedLink.shortUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>Open Razorpay Payment Page</span>
-                    </a>
-                    <button
-                      type="button"
-                      onClick={handleVerifyHostedLink}
-                      disabled={checkingLinkStatus || isSubmitting}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-blue-100 border border-blue-300 text-blue-900 font-bold text-xs cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${checkingLinkStatus ? 'animate-spin' : ''}`} />
-                      <span>{checkingLinkStatus ? 'Verifying...' : 'Verify Payment Status'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Action Buttons */}
-              <div className="space-y-2.5 pt-1">
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                  <button
-                    type="submit"
-                    disabled={isSubmitting || creatingLink || !razorpayConfig?.configured}
-                    className="flex-1 px-5 py-3.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Processing Razorpay Checkout...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CreditCard className="w-4 h-4 text-emerald-300" />
-                        <span>Pay {formatInr(pricing.finalPriceInr)} via Razorpay &amp; Enroll</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleCreateHostedLink}
-                    disabled={isSubmitting || creatingLink || !razorpayConfig?.configured}
-                    className="px-4 py-3.5 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-900 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {creatingLink ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Creating Link...</span>
-                      </>
-                    ) : (
-                      <>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>{embeddedIframe ? 'Razorpay Payment Page' : 'Payment Link'}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-                  <Lock className="w-3.5 h-3.5 text-[#123D32]" />
-                  <span>Verified Server-Side via Razorpay HMAC-SHA256</span>
-                </div>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="flex-1 py-3.5 px-5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Sending Request to Admin...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4 text-emerald-300" />
+                      <span>Request Course Access &amp; Notify Admin</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={directWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>WhatsApp Admin</span>
+                </a>
               </div>
             </form>
           )}
         </div>
       </div>
-
-      {isSuperAdmin && (
-        <RazorpayKeyPromptModal
-          isOpen={keySetupOpen}
-          onClose={() => setKeySetupOpen(false)}
-          onSaved={() => {
-            setKeySetupOpen(false);
-            void loadRazorpayGateway();
-          }}
-        />
-      )}
     </div>
   );
 };

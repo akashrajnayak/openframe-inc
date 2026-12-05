@@ -46,6 +46,7 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [persistenceWarning, setPersistenceWarning] = useState('');
   const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
   const [serverAuthFailed, setServerAuthFailed] = useState(false);
   const [failedKeyPrefix, setFailedKeyPrefix] = useState<string | null>(null);
@@ -55,6 +56,7 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
     if (!isOpen) return;
     setErrorMsg('');
     setStatusMsg('');
+    setPersistenceWarning('');
     setKeyId('');
     setKeySecret('');
     setSavedSuccess(false);
@@ -231,14 +233,21 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
         ).catch(() => {});
       }
 
-      setActiveKeyId(cleanId);
-      setSavedSuccess(true);
-      setStatusMsg(
-        typeof data.persistenceWarning === 'string' && data.persistenceWarning.trim()
-          ? `Key validated & active locally. Note for Vercel: ${data.persistenceWarning}`
-          : `Razorpay ${resolvedMode.toUpperCase()} keys (${cleanId}) saved & activated for live checkout!`
-      );
-      if (onSaved && !data.persistenceWarning) onSaved({ keyId: cleanId, mode: resolvedMode });
+      const hasVercelWarning =
+        typeof data.persistenceWarning === 'string' && data.persistenceWarning.trim().length > 0;
+      if (hasVercelWarning) {
+        setPersistenceWarning(data.persistenceWarning.trim());
+        setStatusMsg('');
+        setSavedSuccess(false);
+      } else {
+        setPersistenceWarning('');
+        setActiveKeyId(cleanId);
+        setSavedSuccess(true);
+        setStatusMsg(
+          `Razorpay ${resolvedMode.toUpperCase()} keys (${cleanId}) saved & activated for live checkout!`
+        );
+        if (onSaved) onSaved({ keyId: cleanId, mode: resolvedMode });
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to save Razorpay API credentials.');
     } finally {
@@ -394,6 +403,16 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {persistenceWarning && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5">
+              <div className="flex items-start gap-2 font-bold">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>Keys Verified — One Final Step Required on Vercel</span>
+              </div>
+              <p className="leading-relaxed">{persistenceWarning}</p>
             </div>
           )}
 
