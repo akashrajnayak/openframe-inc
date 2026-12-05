@@ -909,8 +909,6 @@ export interface CourseEnrollment {
   feeAmount: number;
   marketBenchmarkPrice?: number;
   discountPercent?: number;
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
   verifiedServerSide?: boolean;
   certificateApprovalStatus?: 'Not Requested' | 'Pending Admin Approval' | 'Approved' | 'Revision Requested' | 'Revoked';
   certificateId?: string;
@@ -919,10 +917,37 @@ export interface CourseEnrollment {
   adminReviewNote?: string;
   accessRequestNote?: string;
   accessRequestedAt?: string;
-  accessGrantMethod?: 'admin_approval' | 'razorpay' | 'scholarship';
+  accessGrantMethod?: 'admin_whatsapp_link' | 'admin_approval' | 'scholarship';
+  accessLinkToken?: string;
+  accessLinkStatus?: 'active' | 'redeemed' | 'revoked';
+  accessLinkCreatedAt?: string;
+  accessLinkRedeemedAt?: string;
   auditHistory?: CourseEnrollmentAuditEntry[];
   enrolledAt: string;
   updatedAt: string;
+}
+
+export interface CourseAccessLink {
+  tokenId: string;
+  enrollmentId: string;
+  courseId: string;
+  courseTitle: string;
+  studentId?: string;
+  studentName: string;
+  studentEmail?: string;
+  studentMobile?: string;
+  registrationNumber?: string;
+  feeAmount?: number;
+  status: 'active' | 'redeemed' | 'revoked';
+  singleUse: boolean;
+  createdByAdmin: string;
+  createdAt: string;
+  redeemedByUid?: string;
+  redeemedByEmail?: string;
+  redeemedAt?: string;
+  revokedByAdmin?: string;
+  revokedAt?: string;
+  adminNote?: string;
 }
 
 export interface CourseModuleDoc {
@@ -2815,12 +2840,11 @@ export interface SchoolTenantPayment {
   description: string;
   amountInr: number;
   outstandingBalanceInr: number;
-  gateway: 'Razorpay' | 'Bank / NEFT' | 'Challan / Cash';
+  gateway: 'UPI / Direct Transfer' | 'Bank / NEFT' | 'Challan / Cash';
   status: 'Pending' | 'Paid' | 'Failed' | 'Refund Requested' | 'Refunded';
   receiptNumber: string;
   invoiceNumber: string;
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
+  transactionReference?: string;
   verifiedServerSide: boolean;
   statusHistory: SchoolPaymentStatusHistoryEntry[];
   createdAt: string;
@@ -3109,9 +3133,8 @@ export interface TokenRechargeRecord {
   amountInr: number;
   tokensGranted: number;
   durationDays: number;
-  paymentMethod: 'Razorpay' | 'Provisional Dev Activation';
-  razorpayOrderId?: string;
-  razorpayPaymentId?: string;
+  paymentMethod: 'Admin Verified' | 'Provisional Dev Activation';
+  transactionReference?: string;
   verifiedServerSide: boolean;
   status: 'Paid' | 'Provisional' | 'Pending';
   createdAt: string;

@@ -9,13 +9,14 @@ import {
   query,
   where,
   orderBy,
-  limit
+  limit,
+  runTransaction
 } from 'firebase/firestore';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import { db, handleFirestoreError, OperationType, uploadDocumentToStorage, stripUndefinedDeep } from './firebase';
 import { standaloneMockService, standaloneApiFetch } from './standaloneMockService';
-import { isAuthenticRazorpayPaymentId, isFakeRazorpayOrderId } from './razorpayCheckoutService';
+import { buildCourseAccessUrl } from '../utils/adminContact';
 import {
   StudentProgressRecord,
   VideoLearningSession,
@@ -30,6 +31,7 @@ import {
   LmsLesson,
   CourseModuleDoc,
   CourseEnrollment,
+  CourseAccessLink,
   CertificateEligibilityStatus,
   LmsGlobalSettings,
   CertificateTemplate,
@@ -135,13 +137,7 @@ export class LmsService {
       addressDetails?: Partial<CertificateAddressDetails>;
     },
     paymentStatusOverride?: CourseEnrollment['paymentStatus'],
-    feeAmountOverride?: number,
-    paymentMetadata?: {
-      razorpayOrderId?: string;
-      razorpayPaymentId?: string;
-      paymentGateway?: string;
-      verifiedAt?: string;
-    }
+    feeAmountOverride?: number
   ): Promise<{ enrollment: CourseEnrollment; progress: StudentProgressRecord }> {
     const now = new Date().toISOString();
     const enrollmentId = sanitizeId(`${student.uid}_${course.id}`);
@@ -161,11 +157,10 @@ export class LmsService {
         ? Math.round(Number(course.price))
         : priced.finalPriceInr;
 
-    const PAID_STATUSES = new Set<CourseEnrollment['paymentStatus']>(['Paid', 'Scholarship']);
     const isEntryVerifiedPaid = (e?: CourseEnrollment | null): boolean =>
       this.isVerifiedPaidEnrollment(e);
 
-    // Local write-through cache helper so post-Razorpay course unlock is instant even if Firestore lags
+    // Local write-through cache helper so admin-approved course unlock is instant even if Firestore lags
     const readCachedEnrollments = (uid: string): CourseEnrollment[] => {
       if (typeof window === 'undefined' || !uid) return [];
       try {
@@ -183,12 +178,17 @@ export class LmsService {
         const idx = list.findIndex((e) => e.courseId.toLowerCase() === entry.courseId.toLowerCase() || e.id === entry.id);
         if (idx >= 0) {
           const prev = list[idx];
-          const keepPaid = isEntryVerifiedPaid(prev) && !isEntryVerifiedPaid(entry);
+          const keepApproved = isEntryVerifiedPaid(prev) && !isEntryVerifiedPaid(entry);
           list[idx] = {
             ...prev,
             ...entry,
-            paymentStatus: keepPaid ? prev.paymentStatus : entry.paymentStatus,
-            ...((keepPaid && (prev as any).razorpayPaymentId) ? { razorpayPaymentId: (prev as any).razorpayPaymentId, verifiedServerSide: true } : {}),
+            status: keepApproved ? prev.status : entry.status,
+            paymentStatus: keepApproved ? prev.paymentStatus : entry.paymentStatus,
+            adminApprovedBy: keepApproved ? prev.adminApprovedBy : entry.adminApprovedBy,
+            adminApprovedAt: keepApproved ? prev.adminApprovedAt : entry.adminApprovedAt,
+            accessGrantMethod: keepApproved ? prev.accessGrantMethod : entry.accessGrantMethod,
+            accessLinkToken: keepApproved ? prev.accessLinkToken : entry.accessLinkToken,
+            accessLinkStatus: keepApproved ? prev.accessLinkStatus : entry.accessLinkStatus,
           } as CourseEnrollment;
         } else {
           list.unshift(entry);
@@ -259,27 +259,13 @@ export class LmsService {
       // Fall back to cached enrollment if Firestore read is temporarily unavailable
     }
 
-    const incomingPid = String(paymentMetadata?.razorpayPaymentId || '').trim();
-    const incomingOid = String(paymentMetadata?.razorpayOrderId || '').trim();
-    const hasAuthenticIncomingRzp =
-      isAuthenticRazorpayPaymentId(incomingPid) && !isFakeRazorpayOrderId(incomingOid);
-    const existingIsVerifiedPaid = isEntryVerifiedPaid(existingEnrollment);
-    const hasVerifiedRzp =
-      hasAuthenticIncomingRzp ||
-      Boolean(
-        existingIsVerifiedPaid &&
-          isAuthenticRazorpayPaymentId((existingEnrollment as any)?.razorpayPaymentId)
-      );
-
+    const existingIsVerified = isEntryVerifiedPaid(existingEnrollment);
     const effectivePaymentStatus: CourseEnrollment['paymentStatus'] = (() => {
-      if (paymentStatusOverride === 'Paid' && hasVerifiedRzp) {
-        return 'Paid';
-      }
       if (paymentStatusOverride === 'Scholarship') {
         return 'Scholarship';
       }
-      if (existingIsVerifiedPaid) {
-        return existingEnrollment!.paymentStatus;
+      if (existingIsVerified && existingEnrollment) {
+        return existingEnrollment.paymentStatus;
       }
       return 'Pending';
     })();
@@ -321,22 +307,17 @@ export class LmsService {
       courseCategory: course.category || existingEnrollment?.courseCategory || undefined,
       teacherId: assignedTeacherId || existingEnrollment?.teacherId || undefined,
       teacherName: assignedTeacherName || existingEnrollment?.teacherName || undefined,
-      status: effectivePaymentStatus === 'Paid' ? 'Payment Completed' : effectivePaymentStatus === 'Scholarship' ? 'Active' : 'Pending Payment',
+      status: existingIsVerified
+        ? existingEnrollment!.status
+        : effectivePaymentStatus === 'Scholarship'
+        ? 'Active'
+        : 'Pending Verification',
       paymentStatus: effectivePaymentStatus,
       feeAmount: resolvedFee,
       marketBenchmarkPrice: priced.marketBenchmarkPrice,
       discountPercent: priced.discountPercent,
       enrolledAt: existingEnrollment?.enrolledAt || now,
       updatedAt: now,
-      ...(hasAuthenticIncomingRzp && incomingOid ? { razorpayOrderId: incomingOid } : {}),
-      ...(hasAuthenticIncomingRzp ? { razorpayPaymentId: incomingPid, verifiedServerSide: true } : {}),
-      ...(!hasAuthenticIncomingRzp && existingIsVerifiedPaid && (existingEnrollment as any)?.razorpayPaymentId
-        ? {
-            razorpayPaymentId: (existingEnrollment as any).razorpayPaymentId,
-            razorpayOrderId: (existingEnrollment as any).razorpayOrderId,
-            verifiedServerSide: true,
-          }
-        : {}),
     } as CourseEnrollment;
 
     // Immediately store in localStorage (standalone mock store + write-through cache)
@@ -351,41 +332,32 @@ export class LmsService {
     try {
       const shouldWriteDoc =
         !existingEnrollment ||
-        (paymentStatusOverride && PAID_STATUSES.has(paymentStatusOverride)) ||
-        Boolean(paymentMetadata?.razorpayPaymentId) ||
         Boolean(ad.homeAddress || ad.mobileNumber || ad.state);
 
       if (shouldWriteDoc && !student.uid.startsWith('local_learner_')) {
         try {
-          await setDoc(doc(db, 'course_enrollments', enrollmentId), stripUndefinedDeep(enrollment), { merge: true });
-        } catch (writeErr) {
-          if (paymentMetadata?.razorpayPaymentId) {
-            const paidDocId = sanitizeId(`${enrollmentId}_rzp_${paymentMetadata.razorpayPaymentId.slice(-8)}`);
-            const paidDocPayload = stripUndefinedDeep({
-              ...enrollment,
-              id: paidDocId,
-              verifiedServerSide: true,
-            });
-            await setDoc(doc(db, 'course_enrollments', paidDocId), paidDocPayload).catch(() => {});
-          } else {
-            console.warn('Firestore enrollment mirror skipped (saved locally):', writeErr);
+          const safeDoc: Record<string, any> = { ...enrollment };
+          if (!existingIsVerified) {
+            delete safeDoc.adminApprovedBy;
+            delete safeDoc.adminApprovedAt;
+            delete safeDoc.adminReviewNote;
+            delete safeDoc.accessLinkToken;
+            delete safeDoc.accessLinkStatus;
           }
+          await setDoc(doc(db, 'course_enrollments', enrollmentId), stripUndefinedDeep(safeDoc), { merge: true });
+        } catch (writeErr) {
+          console.warn('Firestore enrollment mirror skipped (saved locally):', writeErr);
         }
-        if (!existingEnrollment || (paymentStatusOverride && PAID_STATUSES.has(paymentStatusOverride))) {
+        if (!existingEnrollment) {
           await this.createNotification({
             id: `notif_${Date.now()}_enr`,
             recipientId: student.uid,
             recipientEmail: student.email,
             recipientRole: 'STUDENT',
             type: 'new_lesson',
-            title:
-              effectivePaymentStatus === 'Paid'
-                ? `Razorpay Payment Verified (₹${resolvedFee}) & Enrolled: ${course.title}`
-                : `Enrolled in ${course.title}`,
+            title: `Course Access Requested: ${course.title}`,
             message:
-              effectivePaymentStatus === 'Paid'
-                ? 'Your Razorpay payment and Student KYC record are verified. Course modules, lectures, quizzes, projects, and certificate track are unlocked.'
-                : 'Complete Razorpay checkout to unlock full course modules, quizzes, and certification.',
+              'Contact OpenFrame Admin (+91-6362163070) to verify your enrollment and receive your personal WhatsApp Course Access Link.',
             actionUrl: `/learn/${encodeURIComponent(course.id)}`,
             createdAt: now,
             read: false,
@@ -462,10 +434,6 @@ export class LmsService {
         if (Array.isArray(parsed)) {
           const cleaned = parsed.filter((item: CourseEnrollment) => {
             if (!item) return false;
-            const pid = String((item as any).razorpayPaymentId || '').trim();
-            const oid = String((item as any).razorpayOrderId || '').trim();
-            if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
-            if (oid && isFakeRazorpayOrderId(oid)) return false;
             if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
             return true;
           });
@@ -531,10 +499,6 @@ export class LmsService {
         }
         remote = collected.filter((item) => {
           if (!item) return false;
-          const pid = String((item as any).razorpayPaymentId || '').trim();
-          const oid = String((item as any).razorpayOrderId || '').trim();
-          if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
-          if (oid && isFakeRazorpayOrderId(oid)) return false;
           if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
           return true;
         });
@@ -543,7 +507,7 @@ export class LmsService {
       }
     }
 
-    // Merge remote & local cache, preferring Admin-approved / verified Paid / Scholarship records
+    // Merge remote & local cache, preferring Admin-approved / verified Scholarship records
     const mergedByCourse = new Map<string, CourseEnrollment>();
     for (const item of [...cached, ...remote]) {
       if (!item?.courseId) continue;
@@ -569,13 +533,10 @@ export class LmsService {
               adminApprovedAt: prev.adminApprovedAt,
               adminReviewNote: prev.adminReviewNote,
               accessGrantMethod: prev.accessGrantMethod,
-              ...((prev as any).razorpayPaymentId
-                ? {
-                    razorpayPaymentId: (prev as any).razorpayPaymentId,
-                    razorpayOrderId: (prev as any).razorpayOrderId,
-                    verifiedServerSide: true,
-                  }
-                : {}),
+              accessLinkToken: prev.accessLinkToken,
+              accessLinkStatus: prev.accessLinkStatus,
+              accessLinkCreatedAt: prev.accessLinkCreatedAt,
+              accessLinkRedeemedAt: prev.accessLinkRedeemedAt,
             } as CourseEnrollment);
           }
         } else {
@@ -626,6 +587,7 @@ export class LmsService {
     if (!enrollment) return false;
     const status = String(enrollment.status || '');
     if (['Suspended', 'Rejected', 'Cancelled'].includes(status)) return false;
+    if (enrollment.accessLinkStatus === 'revoked') return false;
     return (
       (status === 'Approved' || status === 'Active') &&
       Boolean(enrollment.adminApprovedBy && String(enrollment.adminApprovedBy).trim()) &&
@@ -644,23 +606,14 @@ export class LmsService {
     if (!enrollment) return false;
     const blockedStatuses = ['Suspended', 'Rejected', 'Cancelled'];
     if (blockedStatuses.includes(String(enrollment.status || ''))) return false;
+    if (enrollment.accessLinkStatus === 'revoked') return false;
     if (this.isAdminApprovedCourseAccess(enrollment)) {
       return true;
     }
     if (enrollment.paymentStatus === 'Scholarship') {
       return true;
     }
-    if (enrollment.paymentStatus !== 'Paid') {
-      return false;
-    }
-    const paymentId = String((enrollment as any).razorpayPaymentId || '').trim();
-    const orderId = String((enrollment as any).razorpayOrderId || '').trim();
-    const verifiedServerSide = (enrollment as any).verifiedServerSide === true;
-    // Strictly reject legacy mock/fake payment IDs (e.g., pay_OF..., order_OF...) or unverified records
-    if (!verifiedServerSide) return false;
-    if (!isAuthenticRazorpayPaymentId(paymentId)) return false;
-    if (orderId && isFakeRazorpayOrderId(orderId)) return false;
-    return true;
+    return false;
   }
 
   public hasVerifiedCourseAccess(enrollment?: CourseEnrollment | null): boolean {
@@ -924,6 +877,44 @@ export class LmsService {
     }
   }
 
+  private generateSecureAccessToken(): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const bytes = new Uint8Array(28);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    let body = '';
+    for (let i = 0; i < bytes.length; i++) {
+      body += alphabet[bytes[i] % alphabet.length];
+    }
+    return `ofk_${body}`;
+  }
+
+  private maskEmailHint(email?: string): string | undefined {
+    const clean = (email || '').trim().toLowerCase();
+    const at = clean.indexOf('@');
+    if (at <= 1) return undefined;
+    const local = clean.slice(0, at);
+    const domain = clean.slice(at + 1);
+    return `${local[0]}${'*'.repeat(Math.min(5, Math.max(2, local.length - 1)))}${local.slice(-1)}@${domain}`;
+  }
+
+  async getCourseAccessLinks(): Promise<CourseAccessLink[]> {
+    try {
+      const snap = await getDocs(query(collection(db, 'course_access_links'), limit(300)));
+      return snap.docs
+        .map((d) => ({ tokenId: d.id, ...(d.data() as any) } as CourseAccessLink))
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    } catch (err) {
+      console.warn('Unable to read course_access_links:', err);
+      return [];
+    }
+  }
+
   async approveCourseAccessByAdmin(params: {
     enrollmentId?: string;
     studentId?: string;
@@ -936,12 +927,16 @@ export class LmsService {
     feeAmount?: number;
     adminEmail: string;
     reviewNote?: string;
-  }): Promise<CourseEnrollment> {
+  }): Promise<{
+    enrollment: CourseEnrollment;
+    accessLink: CourseAccessLink;
+    accessUrl: string;
+  }> {
     const now = new Date().toISOString();
     const cleanEmail = (params.studentEmail || '').trim().toLowerCase();
     let resolvedStudentId = (params.studentId || '').trim();
 
-    // If Admin is granting manually by email, look up student's UID in student_profiles or users if available
+    // If Admin is granting manually by email, look up student's UID in student_profiles if available
     if (!resolvedStudentId && cleanEmail) {
       try {
         const profSnap = await getDocs(
@@ -951,7 +946,7 @@ export class LmsService {
           resolvedStudentId = String((profSnap.docs[0].data() as any).uid || profSnap.docs[0].id);
         }
       } catch {
-        // fallback to email-derived ID (student can still unlock via verified email match in Firestore rules)
+        // fallback to email-derived ID (student locks to their real UID upon clicking WhatsApp access link)
       }
     }
     if (!resolvedStudentId) {
@@ -969,28 +964,71 @@ export class LmsService {
       // proceed with new/merge write
     }
 
+    // Revoke any previous single-use token if regenerating/re-approving
+    if (existing?.accessLinkToken) {
+      await updateDoc(doc(db, 'course_access_links', existing.accessLinkToken), {
+        status: 'revoked',
+        revokedByAdmin: params.adminEmail,
+        revokedAt: now,
+      }).catch(() => {});
+    }
+
     const regNo =
       params.registrationNumber ||
       existing?.registrationNumber ||
       `OF-STU-${resolvedStudentId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || Math.floor(100000 + Math.random() * 900000)}`;
 
+    const tokenId = this.generateSecureAccessToken();
+    const cleanName = params.studentName.trim() || existing?.studentName || 'OpenFrame Student';
+    const cleanMobile = (params.mobileNumber || existing?.mobileNumber || existing?.studentPhone || '').trim() || undefined;
+    const resolvedFee = typeof params.feeAmount === 'number' ? Math.round(params.feeAmount) : (existing?.feeAmount ?? 0);
+    const resolvedNote = (params.reviewNote || 'Course access verified by Admin · Single-use WhatsApp access link generated').trim().slice(0, 580);
+
+    const accessLink: CourseAccessLink = {
+      tokenId,
+      enrollmentId: docId,
+      courseId: params.courseId,
+      courseTitle: params.courseTitle || existing?.courseTitle || params.courseId,
+      studentId: existing?.studentId || resolvedStudentId,
+      studentName: cleanName,
+      studentEmail: cleanEmail || existing?.studentEmail || undefined,
+      studentMobile: cleanMobile,
+      registrationNumber: regNo,
+      feeAmount: resolvedFee,
+      status: 'active',
+      singleUse: true,
+      createdByAdmin: params.adminEmail,
+      createdAt: now,
+      adminNote: resolvedNote,
+    };
+
+    try {
+      await setDoc(doc(db, 'course_access_links', tokenId), stripUndefinedDeep(accessLink));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `course_access_links/${tokenId}`);
+    }
+
     const updatedEnrollment: CourseEnrollment = {
       ...(existing || {}),
       id: docId,
       studentId: existing?.studentId || resolvedStudentId,
-      studentName: params.studentName.trim() || existing?.studentName || 'OpenFrame Student',
+      studentName: cleanName,
       studentEmail: cleanEmail || existing?.studentEmail || '',
-      mobileNumber: params.mobileNumber || existing?.mobileNumber || undefined,
+      studentPhone: cleanMobile,
+      mobileNumber: cleanMobile,
       registrationNumber: regNo,
       courseId: params.courseId,
       courseTitle: params.courseTitle || existing?.courseTitle || params.courseId,
       status: 'Approved',
       paymentStatus: existing?.paymentStatus === 'Paid' ? 'Paid' : 'Complimentary',
-      feeAmount: typeof params.feeAmount === 'number' ? Math.round(params.feeAmount) : (existing?.feeAmount ?? 0),
-      accessGrantMethod: 'admin_approval',
+      feeAmount: resolvedFee,
+      accessGrantMethod: 'admin_whatsapp_link',
+      accessLinkToken: tokenId,
+      accessLinkStatus: 'active',
+      accessLinkCreatedAt: now,
       adminApprovedBy: params.adminEmail,
       adminApprovedAt: now,
-      adminReviewNote: (params.reviewNote || 'Course access approved by Admin').trim().slice(0, 580),
+      adminReviewNote: resolvedNote,
       enrolledAt: existing?.enrolledAt || now,
       updatedAt: now,
     } as CourseEnrollment;
@@ -1001,8 +1039,10 @@ export class LmsService {
       handleFirestoreError(err, OperationType.WRITE, `course_enrollments/${docId}`);
     }
 
-    // Notify student that their course access is now approved & unlocked
-    if (updatedEnrollment.studentId) {
+    const accessUrl = buildCourseAccessUrl(updatedEnrollment.courseId, tokenId);
+
+    // Notify student in-app that their course access is approved & ready
+    if (updatedEnrollment.studentId && !updatedEnrollment.studentId.startsWith('email_')) {
       await this.createNotification({
         id: sanitizeId(`access_approved_${docId}_${Date.now().toString(36)}`),
         recipientId: updatedEnrollment.studentId,
@@ -1010,18 +1050,252 @@ export class LmsService {
         recipientRole: 'STUDENT',
         type: 'course_access_approved',
         title: `Course Access Approved: ${updatedEnrollment.courseTitle}`.slice(0, 195),
-        message: `Admin (${params.adminEmail}) has approved your access to "${updatedEnrollment.courseTitle}". Click to open your Course Learning Workspace and start learning now!`,
+        message: `Admin (${params.adminEmail}) has verified and approved your access to "${updatedEnrollment.courseTitle}". Open your course link to start learning with lifetime access!`,
         actionUrl: `/learn/${encodeURIComponent(updatedEnrollment.courseId)}`,
         createdAt: now,
         read: false,
       }).catch(() => {});
     }
 
-    return updatedEnrollment;
+    return { enrollment: updatedEnrollment, accessLink, accessUrl };
+  }
+
+  async regenerateCourseAccessLinkByAdmin(
+    enrollment: CourseEnrollment,
+    adminEmail: string
+  ): Promise<{
+    enrollment: CourseEnrollment;
+    accessLink: CourseAccessLink;
+    accessUrl: string;
+  }> {
+    return this.approveCourseAccessByAdmin({
+      enrollmentId: enrollment.id,
+      studentId: enrollment.studentId,
+      studentName: enrollment.studentName,
+      studentEmail: enrollment.studentEmail || '',
+      mobileNumber: enrollment.mobileNumber || enrollment.studentPhone,
+      registrationNumber: enrollment.registrationNumber,
+      courseId: enrollment.courseId,
+      courseTitle: enrollment.courseTitle,
+      feeAmount: enrollment.feeAmount,
+      adminEmail,
+      reviewNote: 'Fresh single-use WhatsApp course access link regenerated by Admin (previous link revoked).',
+    });
+  }
+
+  async redeemCourseAccessLink(params: {
+    tokenId: string;
+    courseId: string;
+    user: { uid: string; email?: string | null; displayName?: string | null };
+  }): Promise<
+    | { ok: true; enrollment: CourseEnrollment; alreadyActivatedBySelf?: boolean }
+    | {
+        ok: false;
+        code: 'INVALID' | 'REVOKED' | 'ALREADY_USED' | 'EMAIL_MISMATCH' | 'COURSE_MISMATCH' | 'ERROR';
+        message: string;
+        expectedEmailHint?: string;
+      }
+  > {
+    const cleanToken = (params.tokenId || '').trim();
+    const cleanCourseId = (params.courseId || '').trim();
+    const userUid = (params.user?.uid || '').trim();
+    const userEmail = (params.user?.email || '').trim().toLowerCase();
+    const userName = (params.user?.displayName || '').trim() || 'OpenFrame Student';
+
+    if (!cleanToken || !/^[a-zA-Z0-9_-]{8,128}$/.test(cleanToken) || !userUid) {
+      return {
+        ok: false,
+        code: 'INVALID',
+        message: 'This course access link is invalid or malformed. Please contact OpenFrame Admin for a valid WhatsApp link.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const linkRef = doc(db, 'course_access_links', cleanToken);
+
+    try {
+      const txResult = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(linkRef);
+        if (!snap.exists()) {
+          return {
+            ok: false as const,
+            code: 'INVALID' as const,
+            message: 'This course access link could not be found. Please check the link sent by Admin on WhatsApp.',
+          };
+        }
+
+        const link = { tokenId: snap.id, ...(snap.data() as any) } as CourseAccessLink;
+
+        if (link.courseId.toLowerCase() !== cleanCourseId.toLowerCase()) {
+          return {
+            ok: false as const,
+            code: 'COURSE_MISMATCH' as const,
+            message: `This access link was issued for "${link.courseTitle}", not this course.`,
+          };
+        }
+
+        if (link.status === 'revoked') {
+          return {
+            ok: false as const,
+            code: 'REVOKED' as const,
+            message: 'This course access link has been revoked by OpenFrame Admin. Please contact Admin on WhatsApp for assistance.',
+          };
+        }
+
+        if (link.status === 'redeemed') {
+          const sameUser =
+            link.redeemedByUid === userUid ||
+            (Boolean(userEmail) &&
+              Boolean(link.redeemedByEmail) &&
+              link.redeemedByEmail!.toLowerCase() === userEmail);
+          if (sameUser) {
+            return {
+              ok: true as const,
+              alreadyActivatedBySelf: true,
+              link,
+            };
+          }
+          return {
+            ok: false as const,
+            code: 'ALREADY_USED' as const,
+            message:
+              'This single-use course access link has already been activated by the assigned student and cannot be reused on another account.',
+          };
+        }
+
+        // Token is active — enforce email lock if Admin specified a studentEmail
+        const targetEmail = (link.studentEmail || '').trim().toLowerCase();
+        if (targetEmail && targetEmail !== userEmail) {
+          return {
+            ok: false as const,
+            code: 'EMAIL_MISMATCH' as const,
+            expectedEmailHint: this.maskEmailHint(targetEmail),
+            message: `This personal course access link is locked to ${this.maskEmailHint(targetEmail) || 'another Google account'}. Please sign in with that Google account to activate your course.`,
+          };
+        }
+
+        // Atomically mark link as redeemed so no one else can ever reuse it
+        tx.update(linkRef, {
+          status: 'redeemed',
+          redeemedByUid: userUid,
+          redeemedByEmail: userEmail || '',
+          redeemedAt: now,
+        });
+
+        return {
+          ok: true as const,
+          alreadyActivatedBySelf: false,
+          link: {
+            ...link,
+            status: 'redeemed' as const,
+            redeemedByUid: userUid,
+            redeemedByEmail: userEmail || '',
+            redeemedAt: now,
+          },
+        };
+      });
+
+      if (!txResult.ok) {
+        return txResult;
+      }
+
+      const redeemedLink = txResult.link;
+      const enrollmentDocId = sanitizeId(`${userUid}_${redeemedLink.courseId}`);
+      const regNo =
+        redeemedLink.registrationNumber ||
+        `OF-STU-${userUid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase()}`;
+
+      let existingEnr: CourseEnrollment | null = null;
+      try {
+        const enrSnap = await getDoc(doc(db, 'course_enrollments', enrollmentDocId));
+        if (enrSnap.exists()) {
+          existingEnr = { id: enrSnap.id, ...(enrSnap.data() as any) } as CourseEnrollment;
+        }
+      } catch {
+        // proceed with fresh enrollment doc
+      }
+
+      const activatedEnrollment: CourseEnrollment = {
+        ...(existingEnr || {}),
+        id: enrollmentDocId,
+        studentId: userUid,
+        studentName: existingEnr?.studentName || redeemedLink.studentName || userName,
+        studentEmail: userEmail || redeemedLink.studentEmail || existingEnr?.studentEmail || '',
+        studentPhone: redeemedLink.studentMobile || existingEnr?.studentPhone || undefined,
+        mobileNumber: redeemedLink.studentMobile || existingEnr?.mobileNumber || undefined,
+        registrationNumber: regNo,
+        courseId: redeemedLink.courseId,
+        courseTitle: redeemedLink.courseTitle,
+        status: 'Approved',
+        paymentStatus: existingEnr?.paymentStatus === 'Paid' ? 'Paid' : 'Complimentary',
+        feeAmount: typeof redeemedLink.feeAmount === 'number' ? redeemedLink.feeAmount : (existingEnr?.feeAmount ?? 0),
+        accessGrantMethod: 'admin_whatsapp_link',
+        accessLinkToken: redeemedLink.tokenId,
+        accessLinkStatus: 'redeemed',
+        accessLinkCreatedAt: redeemedLink.createdAt,
+        accessLinkRedeemedAt: redeemedLink.redeemedAt || now,
+        adminApprovedBy: redeemedLink.createdByAdmin,
+        adminApprovedAt: redeemedLink.createdAt,
+        adminReviewNote:
+          redeemedLink.adminNote || 'Activated via Admin-verified single-use WhatsApp Course Access Link',
+        enrolledAt: existingEnr?.enrolledAt || now,
+        updatedAt: now,
+      } as CourseEnrollment;
+
+      // Persist permanent lifetime enrollment bound to the student's real UID
+      await setDoc(
+        doc(db, 'course_enrollments', enrollmentDocId),
+        stripUndefinedDeep(activatedEnrollment),
+        { merge: true }
+      );
+
+      // Update write-through local cache so the workspace unlocks immediately
+      try {
+        if (typeof window !== 'undefined') {
+          const cacheKey = `openframe_verified_enrollments_v1_${userUid}`;
+          const raw = localStorage.getItem(cacheKey);
+          const list: CourseEnrollment[] = raw ? JSON.parse(raw) : [];
+          const idx = list.findIndex(
+            (e) =>
+              e.courseId.toLowerCase() === activatedEnrollment.courseId.toLowerCase() ||
+              e.id === enrollmentDocId
+          );
+          if (idx >= 0) list[idx] = activatedEnrollment;
+          else list.unshift(activatedEnrollment);
+          localStorage.setItem(cacheKey, JSON.stringify(list.slice(0, 100)));
+        }
+        standaloneMockService.saveEnrollment(activatedEnrollment);
+      } catch {
+        // non-blocking
+      }
+
+      return {
+        ok: true,
+        enrollment: activatedEnrollment,
+        alreadyActivatedBySelf: txResult.alreadyActivatedBySelf,
+      };
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'permission-denied') {
+        return {
+          ok: false,
+          code: 'EMAIL_MISMATCH',
+          message:
+            'This access link is locked to a different verified Google account or has already been redeemed. Please sign in with the exact Google account you shared with Admin, or request your own course access.',
+        };
+      }
+      console.error('Failed to redeem course access link:', err);
+      return {
+        ok: false,
+        code: 'ERROR',
+        message: 'Could not verify your course access link right now. Please try again or contact OpenFrame Admin.',
+      };
+    }
   }
 
   async rejectOrRevokeCourseAccessByAdmin(params: {
     enrollmentId: string;
+    accessLinkToken?: string;
     studentId?: string;
     studentEmail?: string;
     courseTitle: string;
@@ -1030,17 +1304,39 @@ export class LmsService {
   }): Promise<void> {
     const now = new Date().toISOString();
     const docId = sanitizeId(params.enrollmentId);
+    let tokenToRevoke = params.accessLinkToken;
+
+    if (!tokenToRevoke) {
+      try {
+        const snap = await getDoc(doc(db, 'course_enrollments', docId));
+        if (snap.exists()) {
+          tokenToRevoke = (snap.data() as any)?.accessLinkToken;
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+
+    if (tokenToRevoke) {
+      await updateDoc(doc(db, 'course_access_links', tokenToRevoke), {
+        status: 'revoked',
+        revokedByAdmin: params.adminEmail,
+        revokedAt: now,
+      }).catch(() => {});
+    }
+
     try {
       await updateDoc(doc(db, 'course_enrollments', docId), {
         status: 'Rejected',
-        adminReviewNote: (params.reviewNote || 'Course access declined by Admin').trim().slice(0, 580),
+        accessLinkStatus: 'revoked',
+        adminReviewNote: (params.reviewNote || 'Course access revoked by Admin').trim().slice(0, 580),
         updatedAt: now,
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `course_enrollments/${docId}`);
     }
 
-    if (params.studentId) {
+    if (params.studentId && !params.studentId.startsWith('email_')) {
       await this.createNotification({
         id: sanitizeId(`access_declined_${docId}_${Date.now().toString(36)}`),
         recipientId: params.studentId,

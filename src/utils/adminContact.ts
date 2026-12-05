@@ -128,3 +128,64 @@ export function buildAdminAccessEmailUrl(ctx: StudentCertificateContactContext):
   const body = encodeURIComponent(buildCourseAccessRequestMessage(ctx));
   return `mailto:${info.email}?subject=${subject}&body=${body}`;
 }
+
+export function buildCourseAccessUrl(courseId: string, tokenId: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://openframeinc.com';
+  return `${origin}/learn/${encodeURIComponent(courseId)}?access=${encodeURIComponent(tokenId)}`;
+}
+
+export function formatStudentWhatsAppDigits(rawMobile?: string): string {
+  const digits = String(rawMobile || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length >= 11 && digits.length <= 15) return digits;
+  return '';
+}
+
+export function buildStudentAccessGrantWhatsAppMessage(params: {
+  studentName?: string;
+  courseTitle: string;
+  accessUrl: string;
+  registrationNumber?: string;
+  studentEmail?: string;
+}): string {
+  const lines = [
+    `Hello ${params.studentName?.trim() || 'Student'},`,
+    '',
+    'Your OpenFrame Education course access has been verified and approved by Admin!',
+    '',
+    `Course: ${params.courseTitle}`,
+    params.registrationNumber ? `Student ID: ${params.registrationNumber}` : null,
+    params.studentEmail ? `Assigned Account: ${params.studentEmail}` : null,
+    '',
+    'Your Personal Single-Use Course Access Link:',
+    params.accessUrl,
+    '',
+    'How to unlock lifetime access:',
+    '1. Tap the link above.',
+    '2. Sign in with your Google account to activate your course.',
+    '3. Once activated, this course stays unlocked permanently in your account.',
+    '',
+    'Note: This is a private single-use access link locked to your account. Please do not forward or share it with others.',
+    '— OpenFrame Education Admin Desk',
+  ].filter((line): line is string => line !== null);
+
+  return lines.join('\n');
+}
+
+export function buildStudentAccessGrantWhatsAppUrl(params: {
+  studentMobile?: string;
+  studentName?: string;
+  courseTitle: string;
+  accessUrl: string;
+  registrationNumber?: string;
+  studentEmail?: string;
+}): string {
+  const digits = formatStudentWhatsAppDigits(params.studentMobile);
+  const text = encodeURIComponent(buildStudentAccessGrantWhatsAppMessage(params));
+  return digits ? `https://wa.me/${digits}?text=${text}` : `https://wa.me/?text=${text}`;
+}
+

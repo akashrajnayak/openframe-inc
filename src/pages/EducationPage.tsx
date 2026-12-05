@@ -82,7 +82,7 @@ export const EducationPage: React.FC = () => {
   const [isEnquiryModalOpen, setIsEnquiryModalOpen] = useState(false);
   const [enquiryCourseName, setEnquiryCourseName] = useState('');
 
-  // Admission, Paid Razorpay Enrollment & YouTube Video Pop-up Modal States
+  // Admission, Course Access Request & YouTube Video Pop-up Modal States
   const [isRegModalOpen, setIsRegModalOpen] = useState(false);
   const [regCourseTitle, setRegCourseTitle] = useState('OpenFrame Education Academic Programme');
   const [enrollModalCourse, setEnrollModalCourse] = useState<MarketplaceCourse | null>(null);
@@ -90,7 +90,7 @@ export const EducationPage: React.FC = () => {
   const [selectedVideo, setSelectedVideo] = useState<ExtendedYouTubeVideo | null>(null);
   const [videoPlaylist, setVideoPlaylist] = useState<ExtendedYouTubeVideo[]>([]);
 
-  const openRazorpayEnrollmentForEducationItem = (item: EducationCategoryItem) => {
+  const openCourseAccessModalForEducationItem = (item: EducationCategoryItem) => {
     const feeMatch = String(item.officialFee || '').replace(/,/g, '').match(/\d+/);
     const parsedPrice = feeMatch ? Math.max(50, Number(feeMatch[0])) : 300;
     const courseObj: MarketplaceCourse = marketplaceService.normalizeCoursePayload({
@@ -1212,10 +1212,10 @@ export const EducationPage: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => openRazorpayEnrollmentForEducationItem(course)}
+                      onClick={() => openCourseAccessModalForEducationItem(course)}
                       className="py-2.5 px-3 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-semibold transition-colors flex items-center justify-center space-x-1 text-center shadow cursor-pointer"
                     >
-                      <span>Pay &amp; Enrol</span>
+                      <span>Contact Admin</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -1388,10 +1388,10 @@ export const EducationPage: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => openRazorpayEnrollmentForEducationItem(selectedCourseForModal)}
+                  onClick={() => openCourseAccessModalForEducationItem(selectedCourseForModal)}
                   className="px-6 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold transition-colors flex items-center space-x-1.5 shadow cursor-pointer"
                 >
-                  <span>Pay via Razorpay &amp; Enrol</span>
+                  <span>Contact Admin for Access</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -1603,7 +1603,7 @@ export const EducationPage: React.FC = () => {
         </div>
       )}
 
-      {/* PAID COURSE RAZORPAY CHECKOUT MODAL */}
+      {/* COURSE ACCESS REQUEST MODAL (Contact Admin -> WhatsApp Access Link) */}
       <CourseEnrollmentModal
         isOpen={Boolean(enrollModalCourse)}
         onClose={() => setEnrollModalCourse(null)}

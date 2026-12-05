@@ -3891,7 +3891,7 @@ export const CourseMarketplacePage: React.FC = () => {
           } else if (enrollModalCourse?.id) {
             setPaidCourseIds((prev) => new Set([...prev, enrollModalCourse.id.toLowerCase()]));
           }
-          showToast('Razorpay payment verified! Your course workspace is now unlocked.');
+          showToast('Course access approved! Your course workspace is now unlocked.');
         }}
       />
 

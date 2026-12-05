@@ -46,10 +46,6 @@ import { quinnAiService } from '../services/quinnAiService';
 import { youtubeVideoService } from '../services/youtubeVideoService';
 import { lmsService } from '../services/lmsService';
 import { standaloneMockService } from '../services/standaloneMockService';
-import {
-  isAuthenticRazorpayPaymentId,
-  verifyRazorpayPaymentLive,
-} from '../services/razorpayCheckoutService';
 import { CourseThumbnail } from '../components/common/CourseThumbnail';
 import { CourseEnrollmentModal } from '../components/common/CourseEnrollmentModal';
 import { AdminCertificateContactCard } from '../components/common/AdminCertificateContactCard';
@@ -151,10 +147,24 @@ export const CourseLearningPage: React.FC = () => {
   const [pendingAccessRequest, setPendingAccessRequest] = useState<CourseEnrollment | null>(null);
   const [adminPreviewOverride, setAdminPreviewOverride] = useState(false);
   const [enrollModalOpen, setEnrollModalOpen] = useState(false);
-  const [keyPromptOpen, setKeyPromptOpen] = useState(false);
   const [workspaceNonce, setWorkspaceNonce] = useState(0);
   const [activeTab, setActiveTab] = useState<TabType>(queryTab || 'overview');
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  // Personal Single-Use WhatsApp Course Access Link State
+  const [incomingAccessToken, setIncomingAccessToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('access');
+    return raw && raw.trim() ? raw.trim() : null;
+  });
+  const [redeemingAccessLink, setRedeemingAccessLink] = useState(false);
+  const [linkActivationError, setLinkActivationError] = useState<{
+    code: string;
+    message: string;
+    expectedEmailHint?: string;
+  } | null>(null);
+  const [linkActivationBanner, setLinkActivationBanner] = useState<string | null>(null);
+  const redeemingTokenRef = useRef<string | null>(null);
 
   // Student Progress & Performance
   const [progress, setProgress] = useState<StudentProgressRecord | null>(null);
@@ -290,9 +300,93 @@ export const CourseLearningPage: React.FC = () => {
 
   useEffect(() => {
     if (justPaidParam) {
-      notify('success', 'Enrollment confirmed! Your course modules, quiz, projects, and Admin-approved certificate track are now unlocked.');
+      notify('success', 'Course access confirmed! Your course modules, quiz, projects, and Admin-approved certificate track are now unlocked.');
     }
   }, [justPaidParam]);
+
+  // Capture ?access=<token> from URL and strip it from the address bar immediately to prevent casual copying/leakage
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tokenFromUrl = params.get('access')?.trim();
+    if (tokenFromUrl) {
+      setIncomingAccessToken(tokenFromUrl);
+      setLinkActivationError(null);
+      params.delete('access');
+      const remaining = params.toString();
+      const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash || ''}`;
+      try {
+        window.history.replaceState({}, '', cleanUrl);
+      } catch {
+        // ignore history error
+      }
+    }
+  }, [currentPath]);
+
+  // Atomically redeem the personal single-use WhatsApp course access link once the student is signed in
+  useEffect(() => {
+    if (!incomingAccessToken || !course || authLoading || !currentUser) return;
+    if (redeemingTokenRef.current === `${incomingAccessToken}:${currentUser.uid}`) return;
+
+    let cancelled = false;
+    redeemingTokenRef.current = `${incomingAccessToken}:${currentUser.uid}`;
+    setRedeemingAccessLink(true);
+    setLinkActivationError(null);
+
+    lmsService
+      .redeemCourseAccessLink({
+        tokenId: incomingAccessToken,
+        courseId: course.id,
+        user: {
+          uid: currentUser.uid,
+          email: currentUser.email,
+          displayName: studentName,
+        },
+      })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          setIncomingAccessToken(null);
+          setLinkActivationError(null);
+          setPendingAccessRequest(null);
+          setRequiresEnrollment(false);
+          setEnrollModalOpen(false);
+          const successText = res.alreadyActivatedBySelf
+            ? 'Welcome back! Your lifetime course access is already active on this Google account.'
+            : 'Personal WhatsApp access link verified! Lifetime access to this course is now unlocked for your account.';
+          setLinkActivationBanner(successText);
+          notify('success', successText);
+          setWorkspaceNonce((n) => n + 1);
+        } else {
+          if (res.code !== 'EMAIL_MISMATCH') {
+            setIncomingAccessToken(null);
+          }
+          setLinkActivationError({
+            code: res.code,
+            message: res.message,
+            expectedEmailHint: res.expectedEmailHint,
+          });
+          setRequiresEnrollment(true);
+          setEnrollModalOpen(false);
+        }
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setLinkActivationError({
+          code: 'ERROR',
+          message:
+            err?.message ||
+            'Unable to verify your course access link right now. Please refresh or contact OpenFrame Admin on WhatsApp.',
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setRedeemingAccessLink(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [incomingAccessToken, course?.id, authLoading, currentUser?.uid, currentUser?.email, studentName]);
 
   // Initial Course & LMS Hydration
   useEffect(() => {
@@ -366,25 +460,13 @@ export const CourseLearningPage: React.FC = () => {
           if (active) {
             setPendingAccessRequest(pendingMatch);
             setRequiresEnrollment(true);
-            setEnrollModalOpen(!pendingMatch);
+            const hasUrlToken =
+              Boolean(incomingAccessToken) ||
+              Boolean(typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('access'));
+            setEnrollModalOpen(!pendingMatch && !hasUrlToken && !linkActivationError);
             setLoading(false);
           }
           return;
-        }
-        if (paidMatch.paymentStatus === 'Paid' && !lmsService.isAdminApprovedCourseAccess(paidMatch)) {
-          const pid = String((paidMatch as any).razorpayPaymentId || '').trim();
-          const liveCheck = isAuthenticRazorpayPaymentId(pid)
-            ? await verifyRazorpayPaymentLive(pid)
-            : { ok: true, authentic: false, paid: false };
-          if (!active) return;
-          if (liveCheck.ok && !liveCheck.authentic) {
-            lmsService.purgeInvalidLocalEnrollment(effectiveStudentUid, found.id);
-            setPendingAccessRequest(pendingMatch);
-            setRequiresEnrollment(true);
-            setEnrollModalOpen(true);
-            setLoading(false);
-            return;
-          }
         }
         verifiedPaymentStatus = paidMatch.paymentStatus as 'Paid' | 'Complimentary' | 'Scholarship';
       }
@@ -1297,6 +1379,87 @@ export const CourseLearningPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Personal WhatsApp Access Link Verification / Sign-In / Error States */}
+          {redeemingAccessLink && (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-xs text-emerald-950">
+              <RefreshCw className="w-5 h-5 text-emerald-700 animate-spin shrink-0" />
+              <div>
+                <div className="font-bold">Activating Your Personal WhatsApp Course Access Link...</div>
+                <p className="text-emerald-800 mt-0.5">
+                  Locking lifetime access for <strong>{course.title}</strong> to your Google account.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!redeemingAccessLink && incomingAccessToken && !currentUser && (
+            <div className="p-4 rounded-xl bg-emerald-50 border-2 border-emerald-400 space-y-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#123D32] text-white flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="font-bold text-emerald-950 text-sm">
+                    Activate Your Personal WhatsApp Course Access Link
+                  </div>
+                  <p className="text-emerald-900 mt-1 leading-relaxed">
+                    Sign in with Google to verify this single-use link and unlock <strong>lifetime access</strong> to{' '}
+                    <strong>{course.title}</strong> permanently on your account. Once activated, this link cannot be used by anyone else.
+                  </p>
+                </div>
+              </div>
+              <GoogleSignInButton
+                role="student"
+                label="Sign in with Google to Activate Lifetime Access"
+                variant="dark"
+                onSuccess={() => setWorkspaceNonce((n) => n + 1)}
+              />
+            </div>
+          )}
+
+          {!redeemingAccessLink && linkActivationError && (
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5 text-xs">
+              <div className="flex items-start gap-2.5 text-rose-900">
+                <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="font-bold text-sm text-rose-950">
+                    {linkActivationError.code === 'ALREADY_USED'
+                      ? 'This Course Access Link Has Already Been Used'
+                      : linkActivationError.code === 'EMAIL_MISMATCH'
+                      ? 'Sign In With the Assigned Google Account'
+                      : linkActivationError.code === 'REVOKED'
+                      ? 'This Course Access Link Has Been Revoked'
+                      : linkActivationError.code === 'COURSE_MISMATCH'
+                      ? 'Access Link Belongs to Another Course'
+                      : 'Course Access Link Could Not Be Verified'}
+                  </div>
+                  <p className="text-rose-800 leading-relaxed">{linkActivationError.message}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {linkActivationError.code === 'EMAIL_MISMATCH' && (
+                  <GoogleSignInButton
+                    role="student"
+                    label="Switch Google Account"
+                    variant="compact"
+                    onSuccess={() => {
+                      redeemingTokenRef.current = null;
+                      setLinkActivationError(null);
+                      setWorkspaceNonce((n) => n + 1);
+                    }}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => setEnrollModalOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs cursor-pointer"
+                >
+                  Contact Admin for Your Own Course Access
+                </button>
+              </div>
+            </div>
+          )}
+
           {pendingAccessRequest ? (
             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5 text-xs">
               <div className="flex items-center gap-2 font-bold text-amber-950">
@@ -1305,7 +1468,7 @@ export const CourseLearningPage: React.FC = () => {
               </div>
               <p className="text-amber-900 leading-relaxed">
                 Admin has been notified of your request (Ref:{' '}
-                <strong className="font-mono">{pendingAccessRequest.registrationNumber}</strong>). Reach out to Admin below for quick activation, then click <strong>Check If Approved</strong> to unlock your workspace immediately.
+                <strong className="font-mono">{pendingAccessRequest.registrationNumber}</strong>). After verification, Admin will send your personal single-use course access link on WhatsApp — or click <strong>Check If Approved</strong> below once unlocked.
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -1325,12 +1488,12 @@ export const CourseLearningPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          ) : (
+          ) : !incomingAccessToken && !linkActivationError ? (
             <p className="text-xs text-slate-600 leading-relaxed">
-              Request course access for <strong>{course.title}</strong> ({course.id}) to notify OpenFrame Admin and unlock all{' '}
+              Request course access for <strong>{course.title}</strong> ({course.id}) to notify OpenFrame Admin. After verification, Admin will send your personal single-use WhatsApp link to unlock all{' '}
               <strong>{modules.length} modules</strong>, curated lectures, Quinn AI mentorship, verification quiz, practical projects, and official certification.
             </p>
-          )}
+          ) : null}
 
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-center justify-between text-xs">
             <div>
@@ -1347,10 +1510,10 @@ export const CourseLearningPage: React.FC = () => {
             </div>
           </div>
 
-          {!currentUser && (
+          {!currentUser && !incomingAccessToken && (
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
               <div className="text-xs font-semibold text-slate-800">
-                Sign in with Google so Admin approval unlocks this course automatically
+                Sign in with Google so Admin approval unlocks lifetime access on your account
               </div>
               <GoogleSignInButton
                 role="student"
@@ -1599,6 +1762,26 @@ export const CourseLearningPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Personal WhatsApp Access Link Activation Confirmation Banner */}
+      {linkActivationBanner && (
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+          <div className="p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50 text-emerald-950 text-xs flex items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>{linkActivationBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLinkActivationBanner(null)}
+              className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+              aria-label="Dismiss activation banner"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Status Banner */}
       {statusBanner && (

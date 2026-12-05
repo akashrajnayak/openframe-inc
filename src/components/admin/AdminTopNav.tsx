@@ -68,7 +68,6 @@ const moduleTitles: Record<AdminModuleKey, { title: string; category: string }> 
   lms_management: { title: 'Quinn AI & LMS Control Center', category: 'Academic & Education' },
   course_approvals: { title: 'Course Access Requests & Certificate Approvals', category: 'Academic & Education' },
   school_management: { title: 'School Education Management (LKG – 12th Std)', category: 'Academic & Education' },
-  payment_settings: { title: 'Payment Gateway (Razorpay)', category: 'System & Governance' },
   settings: { title: 'Website Configuration & Meta Settings', category: 'System & Governance' }
 };
 

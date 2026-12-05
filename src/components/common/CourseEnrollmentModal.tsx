@@ -34,10 +34,6 @@ import {
   formatInr,
 } from '../../utils/pricingEngine';
 import {
-  verifyRazorpayPaymentLive,
-  isAuthenticRazorpayPaymentId,
-} from '../../services/razorpayCheckoutService';
-import {
   ADMIN_CONTACT_TEL_HREF,
   ADMIN_CONTACT_PHONE_DISPLAY,
   buildAdminAccessWhatsAppUrl,
@@ -183,36 +179,13 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
         ) || null;
 
       if (approvedMatch) {
-        if (
-          approvedMatch.paymentStatus === 'Paid' &&
-          !lmsService.isAdminApprovedCourseAccess(approvedMatch)
-        ) {
-          const pid = String((approvedMatch as any).razorpayPaymentId || '').trim();
-          if (!isAuthenticRazorpayPaymentId(pid)) {
-            lmsService.purgeInvalidLocalEnrollment(activeLearnerUid, course.id);
-          } else {
-            const liveCheck = await verifyRazorpayPaymentLive(pid);
-            if (liveCheck.ok && !liveCheck.authentic) {
-              lmsService.purgeInvalidLocalEnrollment(activeLearnerUid, course.id);
-            } else {
-              setAlreadyEnrolled(approvedMatch);
-              setPendingRequest(null);
-              setStep('approved');
-              if (isManualRefresh && onEnrolled) {
-                onEnrolled(approvedMatch);
-              }
-              return;
-            }
-          }
-        } else {
-          setAlreadyEnrolled(approvedMatch);
-          setPendingRequest(null);
-          setStep('approved');
-          if (isManualRefresh && onEnrolled) {
-            onEnrolled(approvedMatch);
-          }
-          return;
+        setAlreadyEnrolled(approvedMatch);
+        setPendingRequest(null);
+        setStep('approved');
+        if (isManualRefresh && onEnrolled) {
+          onEnrolled(approvedMatch);
         }
+        return;
       }
 
       const pendingMatch =
@@ -481,7 +454,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
               {course.title}
             </h2>
             <p className="text-xs text-emerald-100/90 mt-1">
-              Submit your course access request ({formatInr(pricing.finalPriceInr)}) to notify Admin directly. Once Admin approves, your full course workspace unlocks immediately.
+              Submit your course access request ({formatInr(pricing.finalPriceInr)}) to notify Admin directly. After verification, Admin will send your personal single-use course access link on WhatsApp for lifetime access.
             </p>
           </div>
           <button
@@ -552,12 +525,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                       {' '}
                       · Approved by Admin: <strong>{alreadyEnrolled.adminApprovedBy}</strong>
                     </>
-                  ) : (alreadyEnrolled as any).razorpayPaymentId ? (
-                    <>
-                      {' '}
-                      · Payment ID:{' '}
-                      <strong className="font-mono">{(alreadyEnrolled as any).razorpayPaymentId}</strong>
-                    </>
+                  ) : null}
+                  {alreadyEnrolled.accessGrantMethod === 'admin_whatsapp_link' ? (
+                    <> · Activated via Personal WhatsApp Link (Lifetime Access)</>
                   ) : null}
                 </p>
                 <div className="pt-1 flex flex-wrap gap-2.5">
@@ -601,7 +571,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                       Course Access Request Sent to Admin!
                     </h3>
                     <p className="text-xs text-amber-900 leading-relaxed">
-                      Admin has been notified of your request for <strong>{course.title}</strong>. Message or call Admin directly below to complete verification and unlock your course immediately.
+                      Admin has been notified of your request for <strong>{course.title}</strong>. Message or call Admin on WhatsApp below to complete verification and receive your personal single-use course access link.
                     </p>
                   </div>
                 </div>
@@ -715,7 +685,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                 </div>
 
                 <p className="text-[11px] text-slate-700 leading-relaxed">
-                  Click <strong>Request Course Access &amp; Notify Admin</strong> below to send an instant notification to the OpenFrame Admin Desk. You can also message or call Admin directly on WhatsApp ({ADMIN_CONTACT_PHONE_DISPLAY}) for fast course activation.
+                  Click <strong>Request Course Access &amp; Notify Admin</strong> below to send an instant notification to the OpenFrame Admin Desk. After verification, Admin will send your personal single-use course access link directly on WhatsApp ({ADMIN_CONTACT_PHONE_DISPLAY}).
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">

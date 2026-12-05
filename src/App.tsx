@@ -427,8 +427,6 @@ function AppContent() {
       case '/admin':
       case '/admin/dashboard':
       case '/admin/course-approvals':
-      case '/admin/payment-settings':
-      case '/admin/razorpay':
       case '/super-admin/dashboard':
         return <AdminPage />;
       default:

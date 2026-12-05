@@ -1,13 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { CreditCard, Plus, Download, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { CreditCard, Plus, Download } from 'lucide-react';
 import {
   SchoolInstitution,
   SchoolTenantPayment,
   SchoolTenantStudent,
 } from '../../types';
 import { SchoolAuditActor, schoolPartnerService } from '../../services/schoolPartnerService';
-import { standaloneMockService } from '../../services/standaloneMockService';
-import { launchLiveRazorpayPayment } from '../../services/razorpayCheckoutService';
 
 interface SchoolFinancePanelProps {
   institution: SchoolInstitution;
@@ -28,44 +26,23 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
   isApproved,
   onRefresh,
 }) => {
-  const [gatewayStatus, setGatewayStatus] = useState<{
-    configured: boolean;
-    keyId: string | null;
-    note: string;
-  } | null>(null);
-
   const [modalOpen, setModalOpen] = useState(false);
   const [studentId, setStudentId] = useState('');
   const [category, setCategory] =
     useState<SchoolTenantPayment['category']>('Program Fee');
   const [description, setDescription] = useState('');
   const [amountInr, setAmountInr] = useState('1500');
-  const [gateway, setGateway] = useState<SchoolTenantPayment['gateway']>('Bank / NEFT');
+  const [gateway, setGateway] = useState<SchoolTenantPayment['gateway']>('UPI / Direct Transfer');
+  const [transactionReference, setTransactionReference] = useState('');
   const [statusChoice, setStatusChoice] = useState<'Paid' | 'Pending'>('Paid');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [toastMsg, setToastMsg] = useState('');
 
-  useEffect(() => {
-    schoolPartnerService
-      .getRazorpayConfig()
-      .then((cfg) => {
-        setGatewayStatus(cfg);
-        if (cfg.configured) setGateway('Razorpay');
-      })
-      .catch(() =>
-        setGatewayStatus({
-          configured: false,
-          keyId: null,
-          note: 'Unable to query Razorpay configuration from backend.',
-        })
-      );
-  }, []);
-
   if (!isSchoolAdmin) {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center text-xs text-[#64748B]">
-        Finance, fee invoices, and Razorpay transactions are restricted to the School Administrator.
+        Finance, fee invoices, and institutional ledger records are restricted to the School Administrator.
       </div>
     );
   }
@@ -78,7 +55,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
     .filter((p) => p.status === 'Pending')
     .reduce((sum, p) => sum + (p.outstandingBalanceInr || p.amountInr), 0);
 
-  const handleCreateOrPay = async (e: React.FormEvent) => {
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     const numericAmt = Number(amountInr);
     if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
@@ -95,72 +72,33 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
     setErrorMsg('');
 
     try {
-      if (gateway === 'Razorpay') {
-        if (!gatewayStatus?.configured) {
-          throw new Error(
-            'Razorpay payment gateway is not configured yet. Ask the Super Admin to save Razorpay Key ID and Key Secret in Admin → Payment Gateway.'
-          );
-        }
-        const verified = await launchLiveRazorpayPayment({
-          amountInr: numericAmt,
-          userId: actor.uid,
-          customerName: stu?.fullName || institution.principalName || actor.email,
-          customerEmail: actor.email,
+      await schoolPartnerService.recordSchoolPayment(
+        {
           institutionId: institution.id,
-          purpose: `${category}: ${description.trim()}`,
-          description: `${institution.name || 'OpenFrame School'} — ${description.trim()}`,
-        });
-
-        await schoolPartnerService.recordSchoolPayment(
-          {
-            institutionId: institution.id,
-            institutionAdminUid: institution.adminUid,
-            userId: actor.uid,
-            studentId: stu?.id,
-            studentName: stu?.fullName,
-            payerName: institution.principalName || actor.email,
-            payerEmail: actor.email,
-            category,
-            description: description.trim(),
-            amountInr: numericAmt,
-            outstandingBalanceInr: 0,
-            gateway: 'Razorpay',
-            status: 'Paid',
-            razorpayOrderId: verified.orderId,
-            razorpayPaymentId: verified.paymentId,
-            verifiedServerSide: true,
-          },
-          actor
-        );
-        setToastMsg(`Razorpay payment of ₹${numericAmt.toLocaleString('en-IN')} verified (${verified.paymentId}) and recorded.`);
-      } else {
-        await schoolPartnerService.recordSchoolPayment(
-          {
-            institutionId: institution.id,
-            institutionAdminUid: institution.adminUid,
-            userId: actor.uid,
-            studentId: stu?.id,
-            studentName: stu?.fullName,
-            payerName: stu?.guardianName || institution.principalName || actor.email,
-            payerEmail: stu?.guardianEmail || actor.email,
-            category,
-            description: description.trim(),
-            amountInr: numericAmt,
-            outstandingBalanceInr: statusChoice === 'Paid' ? 0 : numericAmt,
-            gateway,
-            status: statusChoice,
-            verifiedServerSide: false,
-          },
-          actor
-        );
-        setToastMsg(`Institutional ledger entry (${gateway}) recorded.`);
-      }
-
+          institutionAdminUid: institution.adminUid,
+          userId: actor.uid,
+          studentId: stu?.id,
+          studentName: stu?.fullName,
+          payerName: stu?.guardianName || institution.principalName || actor.email,
+          payerEmail: stu?.guardianEmail || actor.email,
+          category,
+          description: description.trim(),
+          amountInr: numericAmt,
+          outstandingBalanceInr: statusChoice === 'Paid' ? 0 : numericAmt,
+          gateway,
+          transactionReference: transactionReference.trim() || undefined,
+          status: statusChoice,
+          verifiedServerSide: false,
+        },
+        actor
+      );
+      setToastMsg(`Institutional ledger entry (${gateway}) recorded.`);
       setModalOpen(false);
       setDescription('');
+      setTransactionReference('');
       await onRefresh();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Payment action failed.');
+      setErrorMsg(err?.message || 'Unable to record fee entry.');
     } finally {
       setBusy(false);
     }
@@ -189,10 +127,10 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
       <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-lg font-heading font-bold text-[#14213D]">
-            Payments, Razorpay Checkout & Invoices
+            Direct Fee Tracking &amp; GST Invoices
           </h1>
           <p className="text-xs text-[#64748B]">
-            Track institutional & student fees, initiate live Razorpay orders, and generate GST/tax invoice PDFs.
+            Track institutional &amp; student fees via UPI, Bank/NEFT, or Challan and generate downloadable GST/tax receipt PDFs.
           </p>
         </div>
         {isApproved && (
@@ -202,43 +140,18 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
               setErrorMsg('');
               setModalOpen(true);
             }}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Initiate / Record Payment</span>
+            <span>Record Fee Payment</span>
           </button>
         )}
       </div>
 
-      {/* Honest Razorpay Gateway Status Notice */}
-      {gatewayStatus && (
-        <div
-          className={`rounded-2xl border p-4 flex items-start gap-3 text-xs ${
-            gatewayStatus.configured
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-amber-50 border-amber-200 text-amber-900'
-          }`}
-        >
-          {gatewayStatus.configured ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-          ) : (
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-          )}
-          <div>
-            <div className="font-bold">
-              {gatewayStatus.configured
-                ? `Razorpay Live Gateway Connected (${gatewayStatus.keyId})`
-                : 'Razorpay Keys Not Configured'}
-            </div>
-            <p className="mt-0.5">{gatewayStatus.note}</p>
-          </div>
-        </div>
-      )}
-
       {toastMsg && (
         <div className="bg-[#EFF6FF] border border-blue-200 rounded-xl px-4 py-2.5 text-xs text-[#14213D] flex justify-between">
           <span>{toastMsg}</span>
-          <button type="button" onClick={() => setToastMsg('')} className="text-[#2563EB] font-semibold">
+          <button type="button" onClick={() => setToastMsg('')} className="text-[#2563EB] font-semibold cursor-pointer">
             Close
           </button>
         </div>
@@ -280,8 +193,8 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
               <thead>
                 <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="py-2.5 pr-3">Receipt / Date</th>
-                  <th className="py-2.5 px-3">Student & Description</th>
-                  <th className="py-2.5 px-3">Gateway</th>
+                  <th className="py-2.5 px-3">Student &amp; Description</th>
+                  <th className="py-2.5 px-3">Payment Mode</th>
                   <th className="py-2.5 px-3">Amount</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 pl-3 text-right">Actions</th>
@@ -300,6 +213,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                       <div className="font-semibold text-slate-800">{pay.description}</div>
                       <div className="text-[11px] text-[#64748B]">
                         {pay.category} · {pay.studentName || 'Institutional Account'}
+                        {pay.transactionReference ? ` · Ref: ${pay.transactionReference}` : ''}
                       </div>
                     </td>
                     <td className="py-3 px-3 text-slate-700">{pay.gateway}</td>
@@ -327,7 +241,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                           onClick={() =>
                             schoolPartnerService.downloadPaymentReceiptPdf(institution, pay)
                           }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-[#14213D]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-semibold text-[#14213D] cursor-pointer"
                         >
                           <Download className="w-3 h-3" />
                           <span>Receipt PDF</span>
@@ -337,7 +251,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleStatusUpdate(pay, 'Paid')}
-                            className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold"
+                            className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-[11px] font-semibold cursor-pointer"
                           >
                             Mark Paid
                           </button>
@@ -347,7 +261,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleStatusUpdate(pay, 'Refund Requested')}
-                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 text-[11px]"
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 text-[11px] cursor-pointer"
                           >
                             Refund Req
                           </button>
@@ -365,11 +279,11 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
           <form
-            onSubmit={handleCreateOrPay}
+            onSubmit={handleRecordPayment}
             className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
           >
             <h2 className="text-base font-heading font-bold text-[#14213D]">
-              Initiate Razorpay / Record Fee Payment
+              Record Fee Payment
             </h2>
             {errorMsg && (
               <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
@@ -382,12 +296,10 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
               </label>
               <select
                 value={gateway}
-                onChange={(e) => setGateway(e.target.value as any)}
+                onChange={(e) => setGateway(e.target.value as SchoolTenantPayment['gateway'])}
                 className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl"
               >
-                <option value="Razorpay">
-                  Razorpay Online Checkout ({gatewayStatus?.configured ? 'Configured' : 'Keys Required'})
-                </option>
+                <option value="UPI / Direct Transfer">UPI / Direct Transfer</option>
                 <option value="Bank / NEFT">Bank Transfer / NEFT / RTGS</option>
                 <option value="Challan / Cash">Institutional Challan / Cash</option>
               </select>
@@ -396,7 +308,7 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value as any)}
+                onChange={(e) => setCategory(e.target.value as SchoolTenantPayment['category'])}
                 className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl"
               >
                 <option value="Program Fee">OpenFrame Program Fee</option>
@@ -435,6 +347,18 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                 required
               />
             </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                UTR / Transaction Reference (Optional)
+              </label>
+              <input
+                type="text"
+                value={transactionReference}
+                onChange={(e) => setTransactionReference(e.target.value)}
+                placeholder="e.g. UPI UTR / NEFT Ref / Challan No."
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl font-mono"
+              />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -449,41 +373,35 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
                   required
                 />
               </div>
-              {gateway !== 'Razorpay' && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Ledger Status
-                  </label>
-                  <select
-                    value={statusChoice}
-                    onChange={(e) => setStatusChoice(e.target.value as any)}
-                    className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl"
-                  >
-                    <option value="Paid">Paid</option>
-                    <option value="Pending">Pending / Invoice Due</option>
-                  </select>
-                </div>
-              )}
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Ledger Status
+                </label>
+                <select
+                  value={statusChoice}
+                  onChange={(e) => setStatusChoice(e.target.value as 'Paid' | 'Pending')}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl"
+                >
+                  <option value="Paid">Paid</option>
+                  <option value="Pending">Pending / Invoice Due</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600"
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
-                {busy
-                  ? 'Processing...'
-                  : gateway === 'Razorpay'
-                  ? 'Launch Razorpay Checkout'
-                  : 'Save Ledger Entry'}
+                {busy ? 'Saving...' : 'Save Ledger Entry'}
               </button>
             </div>
           </form>
@@ -492,3 +410,4 @@ export const SchoolFinancePanel: React.FC<SchoolFinancePanelProps> = ({
     </div>
   );
 };
+

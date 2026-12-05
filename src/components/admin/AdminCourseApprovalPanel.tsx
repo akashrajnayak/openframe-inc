@@ -21,12 +21,21 @@ import {
   Phone,
   MessageCircle,
   Loader2,
+  Copy,
+  Check,
+  Link2,
 } from 'lucide-react';
 import { lmsService } from '../../services/lmsService';
 import { marketplaceService } from '../../services/marketplaceService';
 import { useRouter } from '../../router/RouterContext';
+import {
+  buildCourseAccessUrl,
+  buildStudentAccessGrantWhatsAppMessage,
+  buildStudentAccessGrantWhatsAppUrl,
+} from '../../utils/adminContact';
 import type {
   CertificateType,
+  CourseAccessLink,
   CourseApprovalQueueItem,
   CourseEnrollment,
   MarketplaceCourse,
@@ -89,8 +98,22 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   const [grantMobile, setGrantMobile] = useState('');
   const [grantCourseId, setGrantCourseId] = useState('');
   const [grantCourseTitle, setGrantCourseTitle] = useState('');
-  const [grantNote, setGrantNote] = useState('Approved via Admin Desk');
+  const [grantNote, setGrantNote] = useState('Verified by Admin · WhatsApp Access Link');
   const [grantingManual, setGrantingManual] = useState(false);
+
+  // Single-use WhatsApp course access link state
+  const [accessLinksByToken, setAccessLinksByToken] = useState<Record<string, CourseAccessLink>>({});
+  const [readyWhatsAppLink, setReadyWhatsAppLink] = useState<{
+    studentName: string;
+    studentEmail?: string;
+    studentMobile?: string;
+    registrationNumber?: string;
+    courseId: string;
+    courseTitle: string;
+    tokenId: string;
+    accessUrl: string;
+  } | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Certificate Approval Queue state
   const [items, setItems] = useState<CourseApprovalQueueItem[]>([]);
@@ -112,10 +135,20 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   const [submittingAction, setSubmittingAction] = useState<'approve' | 'revision' | 'revoke' | null>(null);
   const [modalError, setModalError] = useState('');
 
+  const copyToClipboard = async (text: string, idKey: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(idKey);
+      setTimeout(() => setCopiedId((prev) => (prev === idKey ? null : prev)), 2200);
+    } catch {
+      onNotify('Unable to copy automatically — please copy the link manually.');
+    }
+  };
+
   const loadAllQueues = async () => {
     setLoading(true);
     try {
-      const [accessRes, certRes] = await Promise.all([
+      const [accessRes, certRes, linksList] = await Promise.all([
         lmsService.getCourseAccessRequests().catch(() => ({
           pending: [],
           approved: [],
@@ -132,10 +165,16 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
             total: 0,
           },
         })),
+        lmsService.getCourseAccessLinks().catch(() => [] as CourseAccessLink[]),
       ]);
       setAccessBuckets(accessRes);
       setItems(certRes.items);
       setCounts(certRes.counts);
+      const linkMap: Record<string, CourseAccessLink> = {};
+      for (const lnk of linksList) {
+        if (lnk?.tokenId) linkMap[lnk.tokenId] = lnk;
+      }
+      setAccessLinksByToken(linkMap);
       onQueueUpdated?.(
         accessRes.pending.length + certRes.counts.pending + certRes.counts.readyToApprove
       );
@@ -180,7 +219,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   const handleApproveCourseAccess = async (en: CourseEnrollment) => {
     setProcessingEnrollmentId(en.id);
     try {
-      await lmsService.approveCourseAccessByAdmin({
+      const result = await lmsService.approveCourseAccessByAdmin({
         enrollmentId: en.id,
         studentId: en.studentId,
         studentName: en.studentName || 'OpenFrame Student',
@@ -191,20 +230,61 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
         courseTitle: en.courseTitle || en.courseId,
         feeAmount: en.feeAmount,
         adminEmail,
-        reviewNote: 'Course access approved by Admin',
+        reviewNote: 'Course access verified by Admin · Single-use WhatsApp link issued',
+      });
+      setReadyWhatsAppLink({
+        studentName: result.enrollment.studentName,
+        studentEmail: result.enrollment.studentEmail,
+        studentMobile: result.enrollment.mobileNumber || result.enrollment.studentPhone,
+        registrationNumber: result.enrollment.registrationNumber,
+        courseId: result.enrollment.courseId,
+        courseTitle: result.enrollment.courseTitle,
+        tokenId: result.accessLink.tokenId,
+        accessUrl: result.accessUrl,
       });
       if (onLogActivity) {
         await onLogActivity(
-          'Approved Course Access',
-          'course_enrollments',
-          en.id,
-          `Granted course access to ${en.studentName} (${en.studentEmail || en.studentId}) for "${en.courseTitle || en.courseId}"`
+          'Approved Course Access & Generated Link',
+          'course_access_links',
+          result.accessLink.tokenId,
+          `Issued single-use WhatsApp link for ${en.studentName} (${en.studentEmail || en.studentId}) on "${en.courseTitle || en.courseId}"`
         );
       }
-      onNotify(`Course access unlocked for ${en.studentName} (${en.courseTitle || en.courseId}).`);
+      onNotify(`Single-use course access link ready for ${en.studentName}! Send it on WhatsApp now.`);
       await loadAllQueues();
     } catch (err: any) {
       onNotify(err?.message || 'Unable to approve course access right now.');
+    } finally {
+      setProcessingEnrollmentId(null);
+    }
+  };
+
+  const handleRegenerateAccessLink = async (en: CourseEnrollment) => {
+    setProcessingEnrollmentId(en.id);
+    try {
+      const result = await lmsService.regenerateCourseAccessLinkByAdmin(en, adminEmail);
+      setReadyWhatsAppLink({
+        studentName: result.enrollment.studentName,
+        studentEmail: result.enrollment.studentEmail,
+        studentMobile: result.enrollment.mobileNumber || result.enrollment.studentPhone,
+        registrationNumber: result.enrollment.registrationNumber,
+        courseId: result.enrollment.courseId,
+        courseTitle: result.enrollment.courseTitle,
+        tokenId: result.accessLink.tokenId,
+        accessUrl: result.accessUrl,
+      });
+      if (onLogActivity) {
+        await onLogActivity(
+          'Regenerated Single-Use Course Link',
+          'course_access_links',
+          result.accessLink.tokenId,
+          `Regenerated WhatsApp course link for ${en.studentName} ("${en.courseTitle || en.courseId}")`
+        );
+      }
+      onNotify(`Fresh single-use WhatsApp access link generated for ${en.studentName}. Previous link revoked.`);
+      await loadAllQueues();
+    } catch (err: any) {
+      onNotify(err?.message || 'Unable to regenerate access link right now.');
     } finally {
       setProcessingEnrollmentId(null);
     }
@@ -215,21 +295,22 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
     try {
       await lmsService.rejectOrRevokeCourseAccessByAdmin({
         enrollmentId: en.id,
+        accessLinkToken: en.accessLinkToken,
         studentId: en.studentId,
         studentEmail: en.studentEmail,
         courseTitle: en.courseTitle || en.courseId,
         adminEmail,
-        reviewNote: 'Course access declined / revoked by Admin',
+        reviewNote: 'Course access & link revoked by Admin',
       });
       if (onLogActivity) {
         await onLogActivity(
           'Declined / Revoked Course Access',
           'course_enrollments',
           en.id,
-          `Declined course access for ${en.studentName} (${en.courseTitle || en.courseId})`
+          `Revoked course access and link for ${en.studentName} (${en.courseTitle || en.courseId})`
         );
       }
-      onNotify(`Updated access status for ${en.studentName} to Declined.`);
+      onNotify(`Access and link revoked for ${en.studentName}.`);
       await loadAllQueues();
     } catch (err: any) {
       onNotify(err?.message || 'Unable to update course access status.');
@@ -241,9 +322,15 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   const handleManualGrantSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanEmail = grantStudentEmail.trim().toLowerCase();
+    const cleanMobile = grantMobile.replace(/\D/g, '').slice(0, 12);
+    const cleanName = grantStudentName.trim();
     const cleanCourseId = grantCourseId.trim();
-    if (!cleanEmail || !cleanCourseId) {
-      onNotify('Please enter the student Google email and select or enter a Course ID.');
+    if (!cleanCourseId) {
+      onNotify('Please select or enter a Course ID.');
+      return;
+    }
+    if (!cleanEmail && !cleanMobile && !cleanName) {
+      onNotify('Please enter at least the student Name, Email, or WhatsApp Mobile number.');
       return;
     }
     const matchedCourse = catalogCourses.find((c) => c.id === cleanCourseId);
@@ -251,25 +338,35 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
 
     setGrantingManual(true);
     try {
-      const granted = await lmsService.approveCourseAccessByAdmin({
-        studentName: grantStudentName.trim() || cleanEmail.split('@')[0] || 'OpenFrame Student',
+      const result = await lmsService.approveCourseAccessByAdmin({
+        studentName: cleanName || (cleanEmail ? cleanEmail.split('@')[0] : 'OpenFrame Student'),
         studentEmail: cleanEmail,
-        mobileNumber: grantMobile.replace(/\D/g, '').slice(0, 10) || undefined,
+        mobileNumber: cleanMobile || undefined,
         courseId: cleanCourseId,
         courseTitle: resolvedTitle,
         feeAmount: matchedCourse?.price,
         adminEmail,
-        reviewNote: grantNote.trim() || 'Manually granted by Admin',
+        reviewNote: grantNote.trim() || 'Manually verified by Admin · WhatsApp Access Link',
+      });
+      setReadyWhatsAppLink({
+        studentName: result.enrollment.studentName,
+        studentEmail: result.enrollment.studentEmail,
+        studentMobile: result.enrollment.mobileNumber || result.enrollment.studentPhone,
+        registrationNumber: result.enrollment.registrationNumber,
+        courseId: result.enrollment.courseId,
+        courseTitle: result.enrollment.courseTitle,
+        tokenId: result.accessLink.tokenId,
+        accessUrl: result.accessUrl,
       });
       if (onLogActivity) {
         await onLogActivity(
-          'Manually Granted Course Access',
-          'course_enrollments',
-          granted.id,
-          `Manually granted "${resolvedTitle}" to ${cleanEmail}`
+          'Manually Granted Course Access & Link',
+          'course_access_links',
+          result.accessLink.tokenId,
+          `Issued single-use WhatsApp link for "${resolvedTitle}" to ${cleanEmail || cleanMobile || cleanName}`
         );
       }
-      onNotify(`Course access granted to ${cleanEmail} for "${resolvedTitle}".`);
+      onNotify(`Single-use course access link created for "${resolvedTitle}"! Send it on WhatsApp below.`);
       setGrantStudentName('');
       setGrantStudentEmail('');
       setGrantMobile('');
@@ -569,6 +666,120 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
       {/* TAB 1: COURSE ACCESS REQUESTS */}
       {panelMode === 'access_requests' && (
         <div className="space-y-5">
+          {/* Ready-to-Send WhatsApp Course Access Link Card */}
+          {readyWhatsAppLink && (
+            <div className="bg-emerald-950 text-white rounded-3xl p-5 sm:p-6 border border-emerald-700/60 shadow-lg space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                    <Link2 className="w-5 h-5 text-emerald-300" />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      Single-Use Course Access Link Ready
+                    </div>
+                    <h3 className="text-base font-bold text-white mt-0.5">
+                      {readyWhatsAppLink.courseTitle}
+                    </h3>
+                    <p className="text-xs text-emerald-100/80 mt-0.5">
+                      For <span className="font-semibold text-white">{readyWhatsAppLink.studentName}</span>
+                      {readyWhatsAppLink.studentEmail ? ` · ${readyWhatsAppLink.studentEmail}` : ''}
+                      {readyWhatsAppLink.studentMobile ? ` · ${readyWhatsAppLink.studentMobile}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReadyWhatsAppLink(null)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                  aria-label="Close access link card"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="bg-slate-950/60 border border-emerald-500/30 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <code className="text-[11px] font-mono text-emerald-200 break-all flex-1 select-all">
+                  {readyWhatsAppLink.accessUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void copyToClipboard(readyWhatsAppLink.accessUrl, 'banner_url')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-emerald-50 text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  {copiedId === 'banner_url' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Copied Link</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Link</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <a
+                  href={buildStudentAccessGrantWhatsAppUrl({
+                    studentMobile: readyWhatsAppLink.studentMobile,
+                    studentName: readyWhatsAppLink.studentName,
+                    courseTitle: readyWhatsAppLink.courseTitle,
+                    accessUrl: readyWhatsAppLink.accessUrl,
+                    registrationNumber: readyWhatsAppLink.registrationNumber,
+                    studentEmail: readyWhatsAppLink.studentEmail,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 text-xs font-extrabold shadow-sm transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>
+                    {readyWhatsAppLink.studentMobile
+                      ? `Send Course Link to ${readyWhatsAppLink.studentMobile} on WhatsApp`
+                      : 'Send Course Link on WhatsApp'}
+                  </span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyToClipboard(
+                      buildStudentAccessGrantWhatsAppMessage({
+                        studentName: readyWhatsAppLink.studentName,
+                        courseTitle: readyWhatsAppLink.courseTitle,
+                        accessUrl: readyWhatsAppLink.accessUrl,
+                        registrationNumber: readyWhatsAppLink.registrationNumber,
+                        studentEmail: readyWhatsAppLink.studentEmail,
+                      }),
+                      'banner_msg'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer"
+                >
+                  {copiedId === 'banner_msg' ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>Message Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Full WhatsApp Message</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <p className="text-[11px] text-emerald-200/80">
+                Security: This single-use link activates lifetime course access on the student&apos;s Google account on first use and automatically blocks forwarding to anyone else.
+              </p>
+            </div>
+          )}
+
           {/* Manual Grant Form */}
           {showManualGrant && (
             <form
@@ -578,10 +789,10 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-emerald-950">
-                    Grant Course Access Manually by Student Email
+                    Generate Single-Use Course Access Link &amp; Send on WhatsApp
                   </h3>
                   <p className="text-[11px] text-emerald-800 mt-0.5">
-                    Unlock any course directly for a student who contacted you via WhatsApp or Phone. When they sign in with this Google email, their course opens immediately.
+                    After verifying a student offline or on WhatsApp, select their course below to mint a private single-use access link you can send directly to their WhatsApp.
                   </p>
                 </div>
                 <button
@@ -595,13 +806,12 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Student Google Email *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Student Google Email (Locks link to email)</label>
                   <input
                     type="email"
-                    required
                     value={grantStudentEmail}
                     onChange={(e) => setGrantStudentEmail(e.target.value)}
-                    placeholder="student@gmail.com"
+                    placeholder="student@gmail.com (optional)"
                     className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
                   />
                 </div>
@@ -616,18 +826,18 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Student Mobile (Optional)</label>
+                  <label className="block font-bold text-slate-700 mb-1">Student WhatsApp Mobile</label>
                   <input
                     type="tel"
-                    maxLength={10}
+                    maxLength={12}
                     value={grantMobile}
-                    onChange={(e) => setGrantMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                    placeholder="10-digit mobile"
+                    onChange={(e) => setGrantMobile(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                    placeholder="10-digit WhatsApp number"
                     className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900 tabular-nums"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Select Course or Enter Course ID *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Select Course or Enter Course ID</label>
                   <input
                     type="text"
                     required
@@ -661,12 +871,12 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Admin Note</label>
+                  <label className="block font-bold text-slate-700 mb-1">Admin Verification Note</label>
                   <input
                     type="text"
                     value={grantNote}
                     onChange={(e) => setGrantNote(e.target.value)}
-                    placeholder="e.g., UPI verified on WhatsApp"
+                    placeholder="e.g., Fee verified on WhatsApp"
                     className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-slate-900"
                   />
                 </div>
@@ -681,9 +891,9 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                   {grantingManual ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <CheckCircle2 className="w-4 h-4" />
+                    <Link2 className="w-4 h-4" />
                   )}
-                  <span>{grantingManual ? 'Granting Access...' : 'Approve & Grant Course Access'}</span>
+                  <span>{grantingManual ? 'Generating Link...' : 'Approve & Generate WhatsApp Link'}</span>
                 </button>
               </div>
             </form>
@@ -914,60 +1124,142 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
                           </td>
 
                           <td className="py-3.5 px-4 align-top">
-                            {isApproved ? (
-                              <div className="space-y-1">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
-                                  <ShieldCheck className="w-3 h-3" />
-                                  Access Approved
+                            {(() => {
+                              const liveLink = en.accessLinkToken
+                                ? accessLinksByToken[en.accessLinkToken]
+                                : undefined;
+                              const linkStatus = liveLink?.status || en.accessLinkStatus;
+
+                              return isApproved ? (
+                                <div className="space-y-1">
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                    <ShieldCheck className="w-3 h-3" />
+                                    Access Approved
+                                  </span>
+                                  {linkStatus === 'redeemed' ? (
+                                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100/80 text-emerald-900 text-[10px] font-semibold">
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                      <span>Activated by Student</span>
+                                    </div>
+                                  ) : linkStatus === 'active' ? (
+                                    <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-semibold">
+                                      <Link2 className="w-2.5 h-2.5" />
+                                      <span>Link Ready (Unused)</span>
+                                    </div>
+                                  ) : null}
+                                  {liveLink?.redeemedByEmail && (
+                                    <div className="text-[10px] text-slate-500 font-mono truncate max-w-[165px]">
+                                      Locked: {liveLink.redeemedByEmail}
+                                    </div>
+                                  )}
+                                  {en.adminApprovedBy && (
+                                    <div className="text-[10px] text-emerald-700 truncate max-w-[160px]">
+                                      By: {en.adminApprovedBy}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : isPending ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                                  <Clock className="w-3 h-3" />
+                                  Pending Access
                                 </span>
-                                {en.adminApprovedBy && (
-                                  <div className="text-[10px] text-emerald-700 truncate max-w-[160px]">
-                                    By: {en.adminApprovedBy}
-                                  </div>
-                                )}
-                              </div>
-                            ) : isPending ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
-                                <Clock className="w-3 h-3" />
-                                Pending Access
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
-                                <XCircle className="w-3 h-3" />
-                                {en.status || 'Declined'}
-                              </span>
-                            )}
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                                  <XCircle className="w-3 h-3" />
+                                  {en.status || 'Revoked'}
+                                </span>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4 align-top text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {!isApproved && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleApproveCourseAccess(en)}
-                                  className="px-3 py-1.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
-                                >
-                                  {busy ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>Approve &amp; Grant Access</span>
-                                </button>
-                              )}
+                            {(() => {
+                              const rowAccessUrl = en.accessLinkToken
+                                ? buildCourseAccessUrl(en.courseId, en.accessLinkToken)
+                                : '';
+                              const liveLink = en.accessLinkToken
+                                ? accessLinksByToken[en.accessLinkToken]
+                                : undefined;
+                              const linkStatus = liveLink?.status || en.accessLinkStatus;
 
-                              {en.status !== 'Rejected' && (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleDeclineOrRevokeAccess(en)}
-                                  className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-xs cursor-pointer disabled:opacity-50"
-                                >
-                                  {isApproved ? 'Revoke' : 'Decline'}
-                                </button>
-                              )}
-                            </div>
+                              return (
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                  {!isApproved && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleApproveCourseAccess(en)}
+                                      className="px-3 py-1.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50"
+                                    >
+                                      {busy ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Link2 className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Approve &amp; Get Link</span>
+                                    </button>
+                                  )}
+
+                                  {isApproved && rowAccessUrl && linkStatus !== 'revoked' && (
+                                    <>
+                                      <a
+                                        href={buildStudentAccessGrantWhatsAppUrl({
+                                          studentMobile: en.mobileNumber || en.studentPhone,
+                                          studentName: en.studentName,
+                                          courseTitle: en.courseTitle || en.courseId,
+                                          accessUrl: rowAccessUrl,
+                                          registrationNumber: en.registrationNumber,
+                                          studentEmail: en.studentEmail,
+                                        })}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-2.5 py-1.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 font-bold text-xs inline-flex items-center gap-1"
+                                        title="Send personal course access link on WhatsApp"
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5" />
+                                        <span>Send on WhatsApp</span>
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() => void copyToClipboard(rowAccessUrl, en.id)}
+                                        className="px-2 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs inline-flex items-center gap-1 cursor-pointer"
+                                        title="Copy single-use course access link"
+                                      >
+                                        {copiedId === en.id ? (
+                                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                        ) : (
+                                          <Copy className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    </>
+                                  )}
+
+                                  {isApproved && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleRegenerateAccessLink(en)}
+                                      className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                      title="Revoke old link and generate a fresh single-use link"
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${busy ? 'animate-spin' : ''}`} />
+                                      <span>{en.accessLinkToken ? 'New Link' : 'Generate Link'}</span>
+                                    </button>
+                                  )}
+
+                                  {en.status !== 'Rejected' && (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => void handleDeclineOrRevokeAccess(en)}
+                                      className="px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-bold text-xs cursor-pointer disabled:opacity-50"
+                                    >
+                                      {isApproved ? 'Revoke' : 'Decline'}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                         </tr>
                       );

@@ -599,9 +599,12 @@
         "feeAmount": { "type": "number" },
         "marketBenchmarkPrice": { "type": "number" },
         "discountPercent": { "type": "number" },
-        "razorpayOrderId": { "type": "string", "maxLength": 120 },
-        "razorpayPaymentId": { "type": "string", "maxLength": 120 },
         "verifiedServerSide": { "type": "boolean" },
+        "accessGrantMethod": { "type": "string", "enum": ["admin_whatsapp_link", "admin_approval", "scholarship"] },
+        "accessLinkToken": { "type": "string", "maxLength": 128 },
+        "accessLinkStatus": { "type": "string", "enum": ["active", "redeemed", "revoked"] },
+        "accessLinkCreatedAt": { "type": "string", "maxLength": 50 },
+        "accessLinkRedeemedAt": { "type": "string", "maxLength": 50 },
         "certificateApprovalStatus": {
           "type": "string",
           "enum": ["Not Requested", "Pending Admin Approval", "Approved", "Revision Requested", "Revoked"]
@@ -1662,7 +1665,7 @@
     },
     "TokenRechargeDoc": {
       "title": "TokenRechargeDoc",
-      "description": "Student ₹100/week (+250 tokens) weekly self-study recharge ledger with server-side Razorpay verification flag.",
+      "description": "Student weekly self-study token recharge ledger verified by Admin.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -1670,9 +1673,8 @@
         "amountInr": { "type": "number" },
         "tokensGranted": { "type": "number" },
         "durationDays": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["Razorpay", "Provisional Dev Activation"] },
-        "razorpayOrderId": { "type": "string", "maxLength": 120 },
-        "razorpayPaymentId": { "type": "string", "maxLength": 120 },
+        "paymentMethod": { "type": "string", "enum": ["Admin Verified", "Provisional Dev Activation"] },
+        "transactionReference": { "type": "string", "maxLength": 120 },
         "verifiedServerSide": { "type": "boolean" },
         "status": { "type": "string", "enum": ["Paid", "Provisional", "Pending"] },
         "createdAt": { "type": "string", "maxLength": 50 }
@@ -1701,26 +1703,37 @@
       },
       "required": ["id", "studentId", "studentName", "boardName", "educationLevelNumber", "subject", "chapterTitle", "thirtyQuestionScore", "iqScore", "eqScore", "sqScore", "submittedAt"]
     },
-    "PaymentSettings": {
-      "title": "PaymentSettings",
-      "description": "Super Admin Razorpay payment gateway credentials and configuration bound to Firestore.",
+    "CourseAccessLink": {
+      "title": "CourseAccessLink",
+      "description": "Admin-minted single-use WhatsApp course access link locked to a student account for lifetime course access.",
       "type": "object",
       "properties": {
-        "provider": { "type": "string", "enum": ["razorpay"] },
-        "keyId": { "type": "string", "maxLength": 120, "pattern": "^rzp_(live|test)_[a-zA-Z0-9]+$" },
-        "keySecret": { "type": "string", "maxLength": 200 },
-        "webhookSecret": { "type": "string", "maxLength": 200 },
-        "mode": { "type": "string", "enum": ["live", "test"] },
-        "enabled": { "type": "boolean" },
-        "updatedByUid": { "type": "string", "maxLength": 128 },
-        "updatedByEmail": { "type": "string", "maxLength": 120 },
-        "updatedAt": { "type": "string", "maxLength": 50 }
+        "tokenId": { "type": "string", "maxLength": 128 },
+        "enrollmentId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseTitle": { "type": "string", "maxLength": 300 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "studentEmail": { "type": "string", "maxLength": 120 },
+        "studentMobile": { "type": "string", "maxLength": 32 },
+        "registrationNumber": { "type": "string", "maxLength": 64 },
+        "feeAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "revoked"] },
+        "singleUse": { "type": "boolean" },
+        "createdByAdmin": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 50 },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedByEmail": { "type": "string", "maxLength": 120 },
+        "redeemedAt": { "type": "string", "maxLength": 50 },
+        "revokedByAdmin": { "type": "string", "maxLength": 120 },
+        "revokedAt": { "type": "string", "maxLength": 50 },
+        "adminNote": { "type": "string", "maxLength": 600 }
       },
-      "required": ["provider", "keyId", "keySecret", "mode", "enabled", "updatedByUid", "updatedByEmail", "updatedAt"]
+      "required": ["tokenId", "enrollmentId", "courseId", "courseTitle", "studentName", "status", "singleUse", "createdByAdmin", "createdAt"]
     }
   },
   "firestore": {
-    "/payment_settings/{docId}": { "schema": { "$ref": "#/entities/PaymentSettings" }, "description": "Super Admin only Razorpay payment gateway credentials and live/test configuration" },
+    "/course_access_links/{tokenId}": { "schema": { "$ref": "#/entities/CourseAccessLink" }, "description": "Admin-issued single-use WhatsApp course access links locked to individual students" },
     "/contact_messages/{id}": { "schema": { "$ref": "#/entities/ContactMessage" }, "description": "Contact form submissions" },
     "/general_enquiries/{id}": { "schema": { "$ref": "#/entities/GeneralEnquiry" }, "description": "General corporate enquiries" },
     "/software_enquiries/{id}": { "schema": { "$ref": "#/entities/SoftwareEnquiry" }, "description": "Software quotation enquiries" },

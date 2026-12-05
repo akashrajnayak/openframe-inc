@@ -41,7 +41,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { AdminSidebar, AdminModuleKey } from '../components/admin/AdminSidebar';
 import { AdminTopNav } from '../components/admin/AdminTopNav';
-import { PaymentSettings } from '../components/admin/PaymentSettings';
 import { AdminLoginPage } from './AdminLoginPage';
 import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import {
@@ -131,25 +130,12 @@ export const AdminPage: React.FC = () => {
     if (p.includes('/course-approvals') || p.includes('module=course_approvals')) {
       return 'course_approvals';
     }
-    if (
-      p.includes('/payment-settings') ||
-      p.includes('/razorpay') ||
-      p.includes('module=payment_settings')
-    ) {
-      return 'payment_settings';
-    }
     return 'dashboard';
   });
 
   useEffect(() => {
     const p = currentPath.toLowerCase();
-    if (
-      p.includes('/payment-settings') ||
-      p.includes('/razorpay') ||
-      p.includes('module=payment_settings')
-    ) {
-      setActiveModule('payment_settings');
-    } else if (p.includes('/course-approvals') || p.includes('module=course_approvals')) {
+    if (p.includes('/course-approvals') || p.includes('module=course_approvals')) {
       setActiveModule('course_approvals');
     }
   }, [currentPath]);
@@ -442,7 +428,6 @@ export const AdminPage: React.FC = () => {
       case 'admin_users':
       case 'activity_logs':
       case 'settings':
-      case 'payment_settings':
         return isSuperAdmin || (effectiveRole as string) === 'Super Admin';
       default:
         return false;
@@ -2829,14 +2814,6 @@ export const AdminPage: React.FC = () => {
                 </div>
               )}
             </div>
-          )}
-
-          {/* MODULE 23: SUPER ADMIN PAYMENT GATEWAY (RAZORPAY) */}
-          {activeModule === 'payment_settings' && (
-            <PaymentSettings
-              isSuperAdmin={isSuperAdmin || effectiveRole === 'Super Admin'}
-              showToast={showToast}
-            />
           )}
       </div>
 

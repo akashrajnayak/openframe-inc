@@ -22,11 +22,14 @@ import {
   GraduationCap,
   IndianRupee,
   TrendingUp,
-  KeyRound,
   CheckCircle2,
   Loader2,
+  MessageCircle,
+  Copy,
+  Check,
+  Link2,
 } from 'lucide-react';
-import { RazorpayKeyPromptModal } from '../common/RazorpayKeyPromptModal';
+import { buildStudentAccessGrantWhatsAppUrl } from '../../utils/adminContact';
 
 type StudentFilterTab = 'all' | 'enrolled' | 'projects' | 'high_ability' | 'pending_approval';
 
@@ -93,9 +96,16 @@ export const HomeAdminStudentPanel: React.FC = () => {
   const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
   const [linkingGoogle, setLinkingGoogle] = useState<boolean>(false);
   const [linkError, setLinkError] = useState<string>('');
-  const [razorpayModalOpen, setRazorpayModalOpen] = useState<boolean>(false);
   const [approvingNotifId, setApprovingNotifId] = useState<string | null>(null);
   const [approvalBanner, setApprovalBanner] = useState<string>('');
+  const [lastGrantedLink, setLastGrantedLink] = useState<{
+    studentName: string;
+    studentEmail?: string;
+    studentMobile?: string;
+    courseTitle: string;
+    accessUrl: string;
+  } | null>(null);
+  const [copiedQuickLink, setCopiedQuickLink] = useState<boolean>(false);
 
   const hasFirebaseAdminAuth = Boolean(currentUser && (adminProfile?.isActive || isSuperAdmin));
 
@@ -246,8 +256,9 @@ export const HomeAdminStudentPanel: React.FC = () => {
     }
     setApprovingNotifId(notif.id);
     setApprovalBanner('');
+    setLastGrantedLink(null);
     try {
-      await lmsService.approveCourseAccessByAdmin({
+      const result = await lmsService.approveCourseAccessByAdmin({
         enrollmentId: notif.enrollmentId,
         studentId: notif.studentId,
         studentName: notif.studentName || 'OpenFrame Student',
@@ -256,10 +267,17 @@ export const HomeAdminStudentPanel: React.FC = () => {
         courseId: notif.courseId,
         courseTitle: notif.courseTitle || notif.courseId,
         adminEmail: currentUser?.email || 'akashrajnayak@gmail.com',
-        reviewNote: 'Course access approved via Home Admin Panel',
+        reviewNote: 'Course access approved via Home Admin Panel · Single-use WhatsApp link issued',
+      });
+      setLastGrantedLink({
+        studentName: result.enrollment.studentName,
+        studentEmail: result.enrollment.studentEmail,
+        studentMobile: result.enrollment.mobileNumber || result.enrollment.studentPhone,
+        courseTitle: result.enrollment.courseTitle,
+        accessUrl: result.accessUrl,
       });
       setApprovalBanner(
-        `Course access granted to ${notif.studentName} for "${notif.courseTitle || notif.courseId}".`
+        `Single-use link ready for ${notif.studentName} ("${notif.courseTitle || notif.courseId}").`
       );
       await loadIntelligence();
     } catch (err: any) {
@@ -333,17 +351,6 @@ export const HomeAdminStudentPanel: React.FC = () => {
                 </span>
               )}
             </Link>
-
-            {isSuperAdmin && (
-              <button
-                type="button"
-                onClick={() => setRazorpayModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Insert Razorpay Key</span>
-              </button>
-            )}
 
             <Link
               to="/admin/dashboard"
@@ -737,10 +744,56 @@ export const HomeAdminStudentPanel: React.FC = () => {
                   </span>
                 </div>
 
-                {approvalBanner && (
-                  <div className="px-4 py-2.5 bg-emerald-50 border-b border-emerald-200 text-[11px] font-semibold text-emerald-900 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>{approvalBanner}</span>
+                {(approvalBanner || lastGrantedLink) && (
+                  <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 text-[11px] text-emerald-950 space-y-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span>{approvalBanner}</span>
+                    </div>
+                    {lastGrantedLink && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <a
+                          href={buildStudentAccessGrantWhatsAppUrl({
+                            studentMobile: lastGrantedLink.studentMobile,
+                            studentName: lastGrantedLink.studentName,
+                            courseTitle: lastGrantedLink.courseTitle,
+                            accessUrl: lastGrantedLink.accessUrl,
+                            studentEmail: lastGrantedLink.studentEmail,
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1ebe5d] text-slate-950 font-bold text-[11px]"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>Send Link on WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(lastGrantedLink.accessUrl);
+                              setCopiedQuickLink(true);
+                              setTimeout(() => setCopiedQuickLink(false), 2000);
+                            } catch {
+                              // ignore clipboard error
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-100 text-emerald-900 font-bold text-[11px] cursor-pointer"
+                        >
+                          {copiedQuickLink ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy Link</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -821,9 +874,9 @@ export const HomeAdminStudentPanel: React.FC = () => {
                                 {isApproving ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
-                                  <CheckCircle2 className="w-3 h-3" />
+                                  <Link2 className="w-3 h-3" />
                                 )}
-                                <span>{isApproving ? 'Granting...' : 'Grant Access Now'}</span>
+                                <span>{isApproving ? 'Generating...' : 'Approve & Get Link'}</span>
                               </button>
                               <button
                                 type="button"
@@ -844,16 +897,6 @@ export const HomeAdminStudentPanel: React.FC = () => {
           </div>
         )}
       </div>
-
-      {isSuperAdmin && (
-        <RazorpayKeyPromptModal
-          isOpen={razorpayModalOpen}
-          onClose={() => setRazorpayModalOpen(false)}
-          onSaved={() => {
-            setRazorpayModalOpen(false);
-          }}
-        />
-      )}
     </section>
   );
 };

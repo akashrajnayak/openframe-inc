@@ -240,7 +240,7 @@ export const SchoolPartnerDashboard: React.FC<SchoolPartnerDashboardProps> = ({
               <p className="text-xs text-slate-700 mt-1">
                 {institution?.reviewerNotes
                   ? `Reviewer Note: ${institution.reviewerNotes}`
-                  : 'Operational modules (Students, Teachers, Assessments, Razorpay Invoices, QR Certificates) unlock automatically once OpenFrame Education approves your institutional profile.'}
+                  : 'Operational modules (Students, Teachers, Assessments, Fee Invoices, QR Certificates) unlock automatically once OpenFrame Education approves your institutional profile.'}
               </p>
             </div>
           </div>

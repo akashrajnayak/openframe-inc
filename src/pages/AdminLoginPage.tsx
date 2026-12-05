@@ -88,18 +88,18 @@ export const AdminLoginPage: React.FC = () => {
   const [firebasePassInput, setFirebasePassInput] = useState('');
   const [resetSent, setResetSent] = useState(false);
 
-  // Destination after sign-in: Home Page Admin Panel, Razorpay Keys, or Full Console
-  const [destination, setDestination] = useState<'home' | 'razorpay' | 'dashboard'>(() => {
+  // Destination after sign-in: Home Page Admin Panel, Course Approvals, or Full Console
+  const [destination, setDestination] = useState<'home' | 'approvals' | 'dashboard'>(() => {
     const p = currentPath.toLowerCase();
-    if (p.includes('/razorpay') || p.includes('/payment-settings')) return 'razorpay';
-    if (p.includes('/admin/dashboard') || p.includes('/course-approvals')) return 'dashboard';
+    if (p.includes('/course-approvals')) return 'approvals';
+    if (p.includes('/admin/dashboard')) return 'dashboard';
     return 'home';
   });
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [loginError, setLoginError] = useState('');
 
   const resolveDestinationPath = useCallback((): string => {
-    if (destination === 'razorpay') return '/admin/razorpay';
+    if (destination === 'approvals') return '/admin/course-approvals';
     if (destination === 'dashboard') return '/admin/dashboard';
     return '/';
   }, [destination]);
@@ -265,7 +265,7 @@ export const AdminLoginPage: React.FC = () => {
                 OpenFrame Admin Access
               </h1>
               <p className="text-xs text-slate-400 mt-0.5">
-                Student Intelligence · Razorpay API Setup · Course Approvals
+                Student Intelligence · WhatsApp Access Links · Course Approvals
               </p>
             </div>
           </div>
@@ -288,14 +288,14 @@ export const AdminLoginPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setDestination('razorpay')}
+              onClick={() => setDestination('approvals')}
               className={`px-2.5 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                destination === 'razorpay'
+                destination === 'approvals'
                   ? 'bg-[#123D32] text-white'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Razorpay Keys
+              Course Approvals
             </button>
             <button
               type="button"

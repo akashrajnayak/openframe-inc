@@ -614,7 +614,7 @@ export const GitHubYouTubeCourseHub: React.FC<GitHubYouTubeCourseHubProps> = ({
         </div>
       )}
 
-      {/* Enrollment Modal (Pay First via Razorpay -> Auto-Redirect to Open Learning Workspace) */}
+      {/* Course Access Modal (Contact Admin -> Personal WhatsApp Access Link) */}
       <CourseEnrollmentModal
         isOpen={Boolean(enrollCourse)}
         onClose={() => setEnrollCourse(null)}
@@ -626,7 +626,7 @@ export const GitHubYouTubeCourseHub: React.FC<GitHubYouTubeCourseHubProps> = ({
           }
           setEnrollCourse(null);
           setEnrolledNotice(
-            `Payment verified for "${title}"! Redirecting to Open Learning Workspace (Modules, Quiz, Projects, Score & OpenFrame Certificate).`
+            `Course access approved for "${title}"! Redirecting to Open Learning Workspace (Modules, Quiz, Projects, Score & OpenFrame Certificate).`
           );
         }}
       />

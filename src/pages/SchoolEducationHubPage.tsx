@@ -2693,7 +2693,7 @@ export const SchoolEducationHubPage: React.FC = () => {
           })}
         </nav>
       )}
-      {/* LKG–Class 12 Department Payment-First Modal (Razorpay First -> Open Learning Workspace) */}
+      {/* LKG–Class 12 Department Course Access Modal (Contact Admin -> Personal WhatsApp Access Link) */}
       <CourseEnrollmentModal
         isOpen={schoolPayModalOpen}
         onClose={() => setSchoolPayModalOpen(false)}

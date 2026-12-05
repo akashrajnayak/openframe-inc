@@ -539,7 +539,7 @@ export const SchoolPartnerPage: React.FC = () => {
               OpenFrame School Partner Portal
             </h1>
             <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
-              A complete multi-tenant digital campus workspace for CBSE, ICSE, IB, NIOS, and State Board schools — featuring verified onboarding, bulk student CSV/XLSX import, attendance, IQ/EQ/SQ educational evaluations, Razorpay billing, and QR-verified certificates.
+              A complete multi-tenant digital campus workspace for CBSE, ICSE, IB, NIOS, and State Board schools — featuring verified onboarding, bulk student CSV/XLSX import, attendance, IQ/EQ/SQ educational evaluations, direct fee tracking &amp; GST invoices, and QR-verified certificates.
             </p>
 
             <div className="flex flex-wrap gap-3 pt-1">
@@ -694,8 +694,8 @@ export const SchoolPartnerPage: React.FC = () => {
             },
             {
               icon: Award,
-              title: 'QR Certificates & Razorpay',
-              desc: 'Cryptographic QR credentials with minimal public PII & verified Razorpay invoicing.',
+              title: 'QR Certificates & Fee Invoices',
+              desc: 'Cryptographic QR credentials with minimal public PII & downloadable institutional GST receipt PDFs.',
             },
           ].map((feat) => {
             const Icon = feat.icon;

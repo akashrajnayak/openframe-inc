@@ -201,7 +201,7 @@ export const ItSolutionsPage: React.FC = () => {
         'Inventory stock reconciliation & back-office cockpit',
         'Automated order confirmation email and SMS dispatch'
       ],
-      techStack: ['React', 'Node.js', 'Stripe / Razorpay API', 'PostgreSQL', 'Redis']
+      techStack: ['React', 'Node.js', 'UPI / Payment APIs', 'PostgreSQL', 'Redis']
     },
     {
       id: 'digital-transformation',

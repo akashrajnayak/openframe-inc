@@ -1321,66 +1321,8 @@ class SchoolPartnerService {
   }
 
   // -------------------------------------------------------------
-  // 8. Payments & Razorpay Integration
+  // 8. Institutional Fee Ledger & Receipt PDFs
   // -------------------------------------------------------------
-  async getRazorpayConfig(): Promise<{ configured: boolean; keyId: string | null; note: string }> {
-    try {
-      const resp = await fetch('/api/payments/razorpay/config', {
-        headers: { Accept: 'application/json' },
-      });
-      const parsed = await safeParseJsonResponse<any>(resp);
-      if (parsed.isJson && parsed.data) {
-        return parsed.data;
-      }
-    } catch {
-      // Backend unreachable
-    }
-    return {
-      configured: false,
-      keyId: null,
-      note: 'Unable to reach live Razorpay payment server.',
-    };
-  }
-
-  async createRazorpayOrder(params: {
-    amountInr: number;
-    institutionId: string;
-    purpose: string;
-    receipt?: string;
-  }): Promise<{ keyId: string; order: any }> {
-    const headers = await getBearerHeaders();
-    const resp = await fetch('/api/payments/razorpay/order', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(params),
-    });
-    const parsed = await safeParseJsonResponse<any>(resp);
-    const data = parsed.data || {};
-    if (!resp.ok || !parsed.isJson || !data.ok) {
-      throw new Error(data.error || parsed.errorMessage || 'Unable to create Razorpay order.');
-    }
-    return { keyId: data.keyId, order: data.order };
-  }
-
-  async verifyRazorpaySignature(params: {
-    razorpay_order_id: string;
-    razorpay_payment_id: string;
-    razorpay_signature: string;
-  }): Promise<boolean> {
-    const headers = await getBearerHeaders();
-    const resp = await fetch('/api/payments/razorpay/verify', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(params),
-    });
-    const parsed = await safeParseJsonResponse<any>(resp);
-    const data = parsed.data || {};
-    if (!resp.ok || !parsed.isJson || !data.verified) {
-      throw new Error(data.error || parsed.errorMessage || 'Razorpay signature verification failed.');
-    }
-    return true;
-  }
-
   async getSchoolPayments(institutionId: string): Promise<SchoolTenantPayment[]> {
     try {
       const q = query(
@@ -1907,8 +1849,8 @@ class SchoolPartnerService {
       ['Description', payment.description],
       ['Amount (INR)', `INR ${payment.amountInr.toLocaleString('en-IN')}`],
       ['Outstanding Balance', `INR ${payment.outstandingBalanceInr.toLocaleString('en-IN')}`],
-      ['Gateway / Mode', payment.gateway],
-      ['Gateway Ref', payment.razorpayPaymentId || payment.razorpayOrderId || 'Institutional Ledger'],
+      ['Payment Mode', payment.gateway],
+      ['Transaction Ref', payment.transactionReference || 'Institutional Ledger'],
       ['Status', payment.status],
       ['Date', new Date(payment.createdAt).toLocaleString()],
     ];

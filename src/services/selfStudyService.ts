@@ -11,11 +11,7 @@ import {
 } from 'firebase/firestore';
 import { jsPDF } from 'jspdf';
 import { auth, db, stripUndefinedDeep } from './firebase';
-import { standaloneMockService } from './standaloneMockService';
-import {
-  fetchLiveRazorpayConfig,
-  launchLiveRazorpayPayment,
-} from './razorpayCheckoutService';
+import { ADMIN_CONTACT_PHONE_DISPLAY } from '../utils/adminContact';
 import {
   SelfStudyChapterNote,
   SelfStudyProgressReport,
@@ -194,84 +190,15 @@ export async function rechargeWeeklyTokens(params: {
   ok: boolean;
   wallet: StudentTokenWallet;
   rechargeRecord?: TokenRechargeRecord;
-  mode: 'razorpay_verified' | 'provisional_dev';
+  mode: 'admin_verified' | 'admin_contact_required';
   message: string;
 }> {
   const currentWallet = await getOrCreateStudentTokenWallet(params.uid, params.studentEmail);
-  const now = new Date();
-  const nextExpires = new Date(now.getTime() + WEEKLY_CYCLE_DAYS * 24 * 60 * 60 * 1000);
-  const rechargeId = `rech-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-  const rzpCfg = await fetchLiveRazorpayConfig();
-  if (!rzpCfg.configured || !rzpCfg.keyId) {
-    throw new Error(
-      'Razorpay payment gateway is not configured yet. Super Admin can insert the Razorpay Key ID and Key Secret in Admin → Payment Gateway.'
-    );
-  }
-  const verified = await launchLiveRazorpayPayment({
-    amountInr: WEEKLY_RECHARGE_PRICE_INR,
-    userId: params.uid,
-    customerName: params.studentName,
-    customerEmail: params.studentEmail,
-    purpose: 'weekly_token_recharge',
-    description: `OpenFrame Self-Study Weekly Recharge (+${WEEKLY_RECHARGE_TOKENS} AI Tokens)`,
-    notes: {
-      studentId: params.uid,
-      tokensGranted: String(WEEKLY_RECHARGE_TOKENS),
-    },
-  });
-
-  const verifiedServerSide = true;
-  const razorpayOrderId = verified.orderId;
-  const razorpayPaymentId = verified.paymentId;
-  const paymentMethod: TokenRechargeRecord['paymentMethod'] = 'Razorpay';
-  const status: TokenRechargeRecord['status'] = 'Paid';
-  const mode: 'razorpay_verified' | 'provisional_dev' = 'razorpay_verified';
-  const message = `Razorpay payment verified (₹${WEEKLY_RECHARGE_PRICE_INR} · Ref ${verified.paymentId}). +${WEEKLY_RECHARGE_TOKENS} weekly tokens credited!`;
-
-  const rechargeRecord: TokenRechargeRecord = stripUndefinedDeep({
-    id: rechargeId,
-    uid: params.uid,
-    studentName: params.studentName.slice(0, 120),
-    studentEmail: params.studentEmail.slice(0, 120),
-    amountInr: WEEKLY_RECHARGE_PRICE_INR,
-    tokensGranted: WEEKLY_RECHARGE_TOKENS,
-    durationDays: WEEKLY_CYCLE_DAYS,
-    paymentMethod,
-    ...(razorpayOrderId ? { razorpayOrderId } : {}),
-    ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
-    verifiedServerSide,
-    status,
-    createdAt: now.toISOString(),
-  });
-
-  const updatedWallet: StudentTokenWallet = {
-    ...currentWallet,
-    balance: (currentWallet.balance || 0) + WEEKLY_RECHARGE_TOKENS,
-    rechargedTokens: (currentWallet.rechargedTokens || 0) + WEEKLY_RECHARGE_TOKENS,
-    cycleStartedAt: now.toISOString(),
-    cycleExpiresAt: nextExpires.toISOString(),
-    lastRechargeAt: now.toISOString(),
-    updatedAt: now.toISOString(),
-  };
-
-  writeLocalWallet(updatedWallet);
-
-  if (auth.currentUser && auth.currentUser.uid === params.uid) {
-    try {
-      await setDoc(doc(db, 'token_recharges', rechargeId), rechargeRecord);
-      await setDoc(doc(db, 'student_token_wallets', params.uid), stripUndefinedDeep(updatedWallet), { merge: true });
-    } catch (err) {
-      console.warn('Token recharge Firestore sync warning:', err);
-    }
-  }
-
   return {
-    ok: true,
-    wallet: updatedWallet,
-    rechargeRecord,
-    mode,
-    message,
+    ok: false,
+    wallet: currentWallet,
+    mode: 'admin_contact_required',
+    message: `Contact OpenFrame Admin on WhatsApp or Call (${ADMIN_CONTACT_PHONE_DISPLAY}) to verify and activate your +${WEEKLY_RECHARGE_TOKENS} weekly AI token top-up (₹${WEEKLY_RECHARGE_PRICE_INR}/week).`,
   };
 }
 
