@@ -74,11 +74,11 @@ export const AdminLoginPage: React.FC = () => {
     configured: false,
     needsSetup: true,
     source: 'unconfigured',
-    usernameHint: 'openframe_admin',
+    usernameHint: 'akashrajnayak',
   });
 
   // Server-verified username & password fields
-  const [usernameInput, setUsernameInput] = useState('openframe_admin');
+  const [usernameInput, setUsernameInput] = useState('akashrajnayak');
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [copiedCreds, setCopiedCreds] = useState(false);
@@ -114,14 +114,10 @@ export const AdminLoginPage: React.FC = () => {
           configured: Boolean(data.configured),
           needsSetup: Boolean(data.needsSetup),
           source: data.source || 'unconfigured',
-          usernameHint: data.usernameHint || 'openframe_admin',
+          usernameHint: data.usernameHint || 'akashrajnayak',
         };
         setAuthStatus(nextStatus);
         setUsernameInput(nextStatus.usernameHint);
-        if (nextStatus.needsSetup) {
-          setPasswordInput(generateStrongRandomPassword(16));
-          setShowPassword(true);
-        }
       }
     } catch {
       // Keep default setup state
@@ -390,17 +386,17 @@ export const AdminLoginPage: React.FC = () => {
               {authStatus.needsSetup && (
                 <div className="p-3.5 rounded-xl bg-emerald-950/50 border border-emerald-700/50 text-xs text-emerald-100 space-y-1">
                   <div className="font-semibold text-emerald-200">
-                    First-Run Admin Credentials Setup
+                    First-Run Super Admin Password Setup
                   </div>
                   <p className="text-[11px] text-emerald-100/80 leading-relaxed">
-                    A strong random password has been generated in your browser. Copy and save it now, then click Claim &amp; Sign In to lock these credentials on the server.
+                    Enter your chosen Super Admin password (10+ characters) for <span className="font-mono text-white">{usernameInput || 'akashrajnayak'}</span> and click Save &amp; Sign In. For permanent persistence across server restarts, also set <span className="font-mono text-white">ADMIN_PASSWORD</span> in Settings &rarr; Secrets.
                   </p>
                 </div>
               )}
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Admin Username
+                  Super Admin Username
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -408,7 +404,7 @@ export const AdminLoginPage: React.FC = () => {
                     type="text"
                     required
                     autoComplete="username"
-                    placeholder="openframe_admin"
+                    placeholder="akashrajnayak"
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
                     className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-400 transition-colors"
@@ -419,7 +415,7 @@ export const AdminLoginPage: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label className="block text-xs font-medium text-slate-300">
-                    {authStatus.needsSetup ? 'Generated Random Password' : 'Admin Password'}
+                    {authStatus.needsSetup ? 'Set Admin Password (10+ chars)' : 'Admin Password'}
                   </label>
                   {authStatus.needsSetup && (
                     <div className="flex items-center gap-2">
@@ -429,17 +425,21 @@ export const AdminLoginPage: React.FC = () => {
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer whitespace-nowrap"
                       >
                         <RefreshCw className="w-3 h-3" />
-                        <span>Generate New</span>
+                        <span>Generate Random</span>
                       </button>
-                      <span className="text-slate-600" aria-hidden="true">·</span>
-                      <button
-                        type="button"
-                        onClick={handleCopyCredentials}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap"
-                      >
-                        {copiedCreds ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedCreds ? 'Copied' : 'Copy Both'}</span>
-                      </button>
+                      {passwordInput && (
+                        <>
+                          <span className="text-slate-600" aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={handleCopyCredentials}
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap"
+                          >
+                            {copiedCreds ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedCreds ? 'Copied' : 'Copy Both'}</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -450,7 +450,7 @@ export const AdminLoginPage: React.FC = () => {
                     type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete={authStatus.needsSetup ? 'new-password' : 'current-password'}
-                    placeholder={authStatus.needsSetup ? 'Strong random password (10+ chars)' : 'Enter admin password'}
+                    placeholder={authStatus.needsSetup ? 'Enter your password (10+ chars)' : 'Enter admin password'}
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-10 pr-10 py-2.5 text-sm text-white placeholder-slate-500 font-mono focus:outline-none focus:border-emerald-400 transition-colors"
@@ -481,7 +481,7 @@ export const AdminLoginPage: React.FC = () => {
                     <Key className="w-4 h-4 text-emerald-300" />
                     <span>
                       {authStatus.needsSetup
-                        ? 'Save Random Password & Enter Admin Panel'
+                        ? 'Save Admin Password & Sign In'
                         : 'Sign In with Admin Credentials'}
                     </span>
                   </>

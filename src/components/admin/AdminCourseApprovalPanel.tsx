@@ -25,6 +25,9 @@ import {
   Check,
   Link2,
 } from 'lucide-react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
+import { db } from '../../services/firebase';
+import { useAuth } from '../../context/AuthContext';
 import { lmsService } from '../../services/lmsService';
 import { marketplaceService } from '../../services/marketplaceService';
 import { useRouter } from '../../router/RouterContext';
@@ -77,6 +80,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   onQueueUpdated,
 }) => {
   const { navigate } = useRouter();
+  const { currentUser } = useAuth();
   const [panelMode, setPanelMode] = useState<PanelMode>('access_requests');
 
   // Course Access Requests state
@@ -187,12 +191,32 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
 
   useEffect(() => {
     void loadAllQueues();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
     marketplaceService
       .filterCourses({ page: 1, pageSize: 120 })
       .then((res) => setCatalogCourses(res.courses || []))
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Real-time Firestore sync so new student course access requests show up automatically
+  useEffect(() => {
+    if (!currentUser) return;
+    const q = query(collection(db, 'course_enrollments'), limit(200));
+    const unsubscribe = onSnapshot(
+      q,
+      () => {
+        void loadAllQueues();
+      },
+      () => {
+        // non-blocking if permissions are still establishing
+      }
+    );
+    return () => unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid]);
 
   const filteredAccessRequests = useMemo(() => {
     const source =

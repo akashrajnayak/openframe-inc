@@ -92,16 +92,23 @@ function hasEnvCredentials(): boolean {
 }
 
 function getEnvUsername(): string {
-  return (process.env.ADMIN_USERNAME || 'openframe_admin').trim();
+  return (process.env.ADMIN_USERNAME || 'akashrajnayak').trim();
 }
 
 function signAdminToken(username: string): { token: string; payload: AdminTokenPayload } {
   const nowSec = Math.floor(Date.now() / 1000);
+  const normalizedLower = username.toLowerCase();
+  const resolvedEmail =
+    normalizedLower === 'akashrajnayak'
+      ? 'akashrajnayak@gmail.com'
+      : username.includes('@')
+      ? username
+      : `${username}@openframeitsolutions.com`;
   const payload: AdminTokenPayload = {
-    sub: `admin_cred:${username.toLowerCase()}`,
+    sub: `admin_cred:${normalizedLower}`,
     username,
     role: 'Super Admin',
-    email: username.includes('@') ? username : `${username}@openframeitsolutions.com`,
+    email: resolvedEmail,
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SECONDS,
     jti: crypto.randomBytes(16).toString('hex'),
@@ -184,7 +191,7 @@ export function registerAdminAuthRoutes(app: Express): void {
       configured: false,
       needsSetup: true,
       source: 'unconfigured',
-      usernameHint: 'openframe_admin',
+      usernameHint: getEnvUsername(),
     });
   });
 

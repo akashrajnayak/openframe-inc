@@ -10,8 +10,6 @@ import {
   RefreshCw,
   Loader2,
   IdCard,
-  MessageCircle,
-  Phone,
   Clock,
   Send,
 } from 'lucide-react';
@@ -33,11 +31,6 @@ import {
   compute90PercentCoursePricing,
   formatInr,
 } from '../../utils/pricingEngine';
-import {
-  ADMIN_CONTACT_TEL_HREF,
-  ADMIN_CONTACT_PHONE_DISPLAY,
-  buildAdminAccessWhatsAppUrl,
-} from '../../utils/adminContact';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 import { standaloneMockService } from '../../services/standaloneMockService';
@@ -435,8 +428,6 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
     note: accessNote.trim() || activeEnrollment?.accessRequestNote || undefined,
   };
 
-  const directWhatsAppUrl = buildAdminAccessWhatsAppUrl(contactContext);
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
       <div
@@ -448,13 +439,13 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>90% OpenFrame Grant · Contact Admin for Course Access</span>
+              <span>90% OpenFrame Grant · Direct Admin Approval</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold leading-snug mt-1 text-white truncate">
               {course.title}
             </h2>
             <p className="text-xs text-emerald-100/90 mt-1">
-              Submit your course access request ({formatInr(pricing.finalPriceInr)}) to notify Admin directly. After verification, Admin will send your personal single-use course access link on WhatsApp for lifetime access.
+              Submit your course request ({formatInr(pricing.finalPriceInr)}) to notify Admin directly in the Admin Dashboard. Once Admin verifies and approves, you will receive your personal course access link.
             </p>
           </div>
           <button
@@ -479,7 +470,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
             >
               {step === 'approved' || step === 'requested' ? '✓' : '1'}
             </span>
-            <span>Step 1: Request &amp; Contact Admin</span>
+            <span>Step 1: Submit Course Request</span>
           </div>
           <div className="h-px flex-1 mx-3 bg-slate-300" />
           <div
@@ -498,7 +489,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
             >
               {step === 'approved' ? '✓' : '2'}
             </span>
-            <span>Step 2: Admin Unlocks Course</span>
+            <span>Step 2: Admin Approval &amp; Access</span>
           </div>
         </div>
 
@@ -568,10 +559,10 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                   </div>
                   <div className="space-y-1">
                     <h3 className="text-base font-bold text-amber-950">
-                      Course Access Request Sent to Admin!
+                      Course Request Submitted &amp; Admin Notified!
                     </h3>
                     <p className="text-xs text-amber-900 leading-relaxed">
-                      Admin has been notified of your request for <strong>{course.title}</strong>. Message or call Admin on WhatsApp below to complete verification and receive your personal single-use course access link.
+                      Your request for <strong>{course.title}</strong> has been sent directly to the OpenFrame Admin Dashboard for approval. Once Admin verifies and approves your request, your course unlocks automatically and Admin will share your personal single-use course access link.
                     </p>
                   </div>
                 </div>
@@ -649,12 +640,6 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                   </button>
                 </div>
               </div>
-
-              <AdminCertificateContactCard
-                mode="course_access"
-                compact
-                context={contactContext}
-              />
             </div>
           ) : (
             <form onSubmit={handleRequestCourseAccess} className="space-y-5 text-xs">
@@ -685,27 +670,8 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                 </div>
 
                 <p className="text-[11px] text-slate-700 leading-relaxed">
-                  Click <strong>Request Course Access &amp; Notify Admin</strong> below to send an instant notification to the OpenFrame Admin Desk. After verification, Admin will send your personal single-use course access link directly on WhatsApp ({ADMIN_CONTACT_PHONE_DISPLAY}).
+                  Click <strong>Request Course Access &amp; Notify Admin</strong> below to send your course request directly to the OpenFrame Admin Dashboard for approval. Once verified, Admin will approve your access and send your personal single-use course link.
                 </p>
-
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <a
-                    href={directWhatsAppUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>WhatsApp Admin</span>
-                  </a>
-                  <a
-                    href={ADMIN_CONTACT_TEL_HREF}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-[11px] font-bold transition-colors"
-                  >
-                    <Phone className="w-3.5 h-3.5 text-[#123D32]" />
-                    <span>Call {ADMIN_CONTACT_PHONE_DISPLAY}</span>
-                  </a>
-                </div>
               </div>
 
               {/* Optional Google Sign-In Banner */}
@@ -993,12 +959,12 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                 </span>
               </label>
 
-              {/* Submit + Direct WhatsApp CTA */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              {/* Submit Direct Course Access Request to Admin Dashboard */}
+              <div className="pt-1">
                 <button
                   type="submit"
                   disabled={processing}
-                  className="flex-1 py-3.5 px-5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
+                  className="w-full py-3.5 px-5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
                 >
                   {processing ? (
                     <>
@@ -1008,19 +974,10 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                   ) : (
                     <>
                       <Send className="w-4 h-4 text-emerald-300" />
-                      <span>Request Course Access &amp; Notify Admin</span>
+                      <span>Submit Course Request &amp; Notify Admin</span>
                     </>
                   )}
                 </button>
-                <a
-                  href={directWhatsAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>WhatsApp Admin</span>
-                </a>
               </div>
             </form>
           )}

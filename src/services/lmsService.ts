@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
-import { db, handleFirestoreError, OperationType, uploadDocumentToStorage, stripUndefinedDeep } from './firebase';
+import { auth, db, handleFirestoreError, OperationType, uploadDocumentToStorage, stripUndefinedDeep } from './firebase';
 import { standaloneMockService, standaloneApiFetch } from './standaloneMockService';
 import { buildCourseAccessUrl } from '../utils/adminContact';
 import {
@@ -732,58 +732,82 @@ export class LmsService {
       // non-blocking
     }
 
-    // Write to Firestore course_enrollments & update student profile when signed in
-    if (!student.uid.startsWith('local_learner_')) {
-      try {
-        await setDoc(doc(db, 'student_profiles', student.uid), stripUndefinedDeep({
-          uid: student.uid,
-          studentId: student.uid,
-          registrationNumber: regNo,
-          fullName: cleanName,
-          email: cleanEmail,
-          mobileNumber: ad.mobileNumber || undefined,
-          alternativeMobileNumber: ad.alternativeMobileNumber || undefined,
-          homeAddress: ad.homeAddress || undefined,
-          flatNumber: ad.flatNumber || undefined,
-          streetAddress: ad.streetAddress || undefined,
-          city: student.city || undefined,
-          state: ad.state || undefined,
-          pincode: ad.pincode || undefined,
-          studentIdNumber: student.studentIdNumber?.trim() || undefined,
-          updatedAt: now,
-        }), { merge: true }).catch(() => {});
-
-        // Strip admin-only fields so Firestore student rules always accept the write
-        const studentSafePayload: Record<string, any> = { ...enrollment };
-        delete studentSafePayload.adminApprovedBy;
-        delete studentSafePayload.adminApprovedAt;
-        delete studentSafePayload.adminReviewNote;
-        await setDoc(doc(db, 'course_enrollments', enrollmentId), stripUndefinedDeep(studentSafePayload), { merge: true });
-
-        // Notify Super Admin (akashrajnayak@gmail.com) in Firestore notifications collection
-        const notifId = sanitizeId(`access_req_${enrollmentId}_${Date.now().toString(36)}`);
-        await this.createNotification({
-          id: notifId,
-          recipientId: 'akashrajnayak@gmail.com',
-          recipientEmail: 'akashrajnayak@gmail.com',
-          recipientRole: 'ADMIN',
-          type: 'course_access_request',
-          title: `Course Access Request: ${cleanName} — ${course.title}`.slice(0, 195),
-          message: `${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''}${
-            ad.mobileNumber ? ` · Mobile: ${ad.mobileNumber}` : ''
-          } requested course access for "${course.title}" (₹${resolvedFee}).${
-            cleanNote ? ` Note: ${cleanNote}` : ''
-          } Open Admin → Course Approvals to grant instant access.`,
-          actionUrl: '/admin/course-approvals',
-          createdAt: now,
-          read: false,
-        });
-      } catch (err) {
-        console.warn('Firestore course access request write warning:', err);
-      }
+    // Update student_profiles only when authenticated as this exact user
+    const isAuthenticatedOwner = Boolean(
+      auth.currentUser && auth.currentUser.uid === student.uid && !student.uid.startsWith('local_learner_')
+    );
+    if (isAuthenticatedOwner) {
+      await setDoc(doc(db, 'student_profiles', student.uid), stripUndefinedDeep({
+        uid: student.uid,
+        studentId: student.uid,
+        registrationNumber: regNo,
+        fullName: cleanName,
+        email: cleanEmail,
+        mobileNumber: ad.mobileNumber || undefined,
+        alternativeMobileNumber: ad.alternativeMobileNumber || undefined,
+        homeAddress: ad.homeAddress || undefined,
+        flatNumber: ad.flatNumber || undefined,
+        streetAddress: ad.streetAddress || undefined,
+        city: student.city || undefined,
+        state: ad.state || undefined,
+        pincode: ad.pincode || undefined,
+        studentIdNumber: student.studentIdNumber?.trim() || undefined,
+        updatedAt: now,
+      }), { merge: true }).catch(() => {});
     }
 
-    // Also record in student_registrations (works for both signed-in and guest learners so Admin always receives the request)
+    // ALWAYS write to Firestore course_enrollments & notifications for BOTH signed-in AND guest learners
+    // so Admin Dashboard receives every course access request live in real time.
+    try {
+      const studentSafePayload: Record<string, any> = { ...enrollment };
+      delete studentSafePayload.adminApprovedBy;
+      delete studentSafePayload.adminApprovedAt;
+      delete studentSafePayload.adminReviewNote;
+      delete studentSafePayload.accessLinkToken;
+      delete studentSafePayload.accessLinkStatus;
+      delete studentSafePayload.accessLinkCreatedAt;
+      delete studentSafePayload.accessLinkRedeemedAt;
+      delete studentSafePayload.verifiedServerSide;
+      const cleanEnrollmentDoc = stripUndefinedDeep(studentSafePayload);
+
+      try {
+        await setDoc(doc(db, 'course_enrollments', enrollmentId), cleanEnrollmentDoc, { merge: isAuthenticatedOwner });
+      } catch (firstWriteErr) {
+        // Guest learners can only create new docs (not overwrite existing docs); fallback to a fresh unique doc ID
+        if (!isAuthenticatedOwner) {
+          const freshReqId = sanitizeId(`${enrollmentId}_${Date.now().toString(36)}`);
+          await setDoc(doc(db, 'course_enrollments', freshReqId), {
+            ...cleanEnrollmentDoc,
+            id: freshReqId,
+          });
+        } else {
+          throw firstWriteErr;
+        }
+      }
+
+      // Notify Super Admin (akashrajnayak@gmail.com) in Firestore notifications collection
+      const notifId = sanitizeId(`access_req_${enrollmentId}_${Date.now().toString(36)}`);
+      await this.createNotification({
+        id: notifId,
+        recipientId: 'akashrajnayak@gmail.com',
+        recipientEmail: 'akashrajnayak@gmail.com',
+        recipientRole: 'ADMIN',
+        type: 'course_access_request',
+        title: `Course Access Request: ${cleanName} — ${course.title}`.slice(0, 195),
+        message: `${cleanName}${cleanEmail ? ` (${cleanEmail})` : ''}${
+          ad.mobileNumber ? ` · Mobile: ${ad.mobileNumber}` : ''
+        } requested course access for "${course.title}" (₹${resolvedFee}).${
+          cleanNote ? ` Note: ${cleanNote}` : ''
+        } Open Admin → Course Approvals to approve and generate access link.`,
+        actionUrl: '/admin/course-approvals',
+        createdAt: now,
+        read: false,
+      });
+    } catch (err) {
+      console.warn('Firestore course access request write warning:', err);
+    }
+
+    // Also record in student_registrations (backup audit record)
     try {
       const kycRegId = sanitizeId(`access_${enrollmentId}_${Date.now().toString(36)}`);
       await setDoc(
@@ -808,7 +832,9 @@ export class LmsService {
           schoolCollegeName: (student.institution || 'OpenFrame Academy Learner').trim(),
           currentClassQualification: (student.degreeOrClass || student.educationLevel || 'Learner').trim(),
           interestedCourse: course.title,
-          preferredLearningMode: 'Contact Admin Course Access',
+          courseId: course.id,
+          feeAmount: resolvedFee,
+          preferredLearningMode: 'Direct Admin Course Approval',
           adminNotes: cleanNote || `Course Access Request (${course.id})`,
           consentAccepted: true,
           registeredAt: now,
@@ -828,15 +854,78 @@ export class LmsService {
     rejected: CourseEnrollment[];
     all: CourseEnrollment[];
   }> {
-    let enrollments: CourseEnrollment[] = [];
+    const byKey = new Map<string, CourseEnrollment>();
+    const putRecord = (en: CourseEnrollment) => {
+      if (!en || !en.courseId) return;
+      const dedupeKey = en.id || `${en.studentId}_${en.courseId}`.toLowerCase();
+      if (!byKey.has(dedupeKey)) {
+        byKey.set(dedupeKey, en);
+      }
+    };
+
     try {
       const snap = await getDocs(query(collection(db, 'course_enrollments'), limit(500)));
-      enrollments = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
+      snap.docs.forEach((d) => putRecord({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
     } catch (err) {
       console.warn('Unable to read course_enrollments from Firestore:', err);
     }
 
-    const sorted = enrollments.sort((a, b) =>
+    // Fallback merge: include any legacy guest course access requests saved only in student_registrations
+    try {
+      const regSnap = await getDocs(query(collection(db, 'student_registrations'), limit(300)));
+      const existingEmailCourseKeys = new Set(
+        Array.from(byKey.values()).map((e) =>
+          `${(e.studentEmail || e.registrationNumber || e.studentId || '').toLowerCase()}::${(e.courseTitle || e.courseId || '').toLowerCase()}`
+        )
+      );
+      regSnap.docs.forEach((d) => {
+        const reg = { id: d.id, ...(d.data() as any) } as any;
+        if (reg.status !== 'Course Access Requested') return;
+        const emailOrReg = String(reg.emailAddress && reg.emailAddress !== 'guest@openframe.learner' ? reg.emailAddress : reg.registrationNumber || reg.id).toLowerCase();
+        const courseTitle = String(reg.interestedCourse || 'OpenFrame Course');
+        const matchCourseId =
+          String(reg.courseId || '').trim() ||
+          (String(reg.adminNotes || '').match(/\(([^)]+)\)/)?.[1] || `OF-REQ-${reg.id.slice(0, 8)}`);
+        const checkKey = `${emailOrReg}::${courseTitle.toLowerCase()}`;
+        if (existingEmailCourseKeys.has(checkKey)) return;
+        existingEmailCourseKeys.add(checkKey);
+        putRecord({
+          id: sanitizeId(`regreq_${reg.id}`),
+          studentId: sanitizeId(`local_learner_${reg.registrationNumber || reg.id}`),
+          studentName: reg.fullName || 'OpenFrame Student',
+          studentEmail: reg.emailAddress === 'guest@openframe.learner' ? '' : (reg.emailAddress || ''),
+          studentPhone: reg.mobileNumber || undefined,
+          mobileNumber: reg.mobileNumber || undefined,
+          alternativeMobileNumber: reg.alternativeMobileNumber || undefined,
+          registrationNumber: reg.registrationNumber || reg.id,
+          courseId: matchCourseId,
+          courseTitle,
+          status: 'Pending Verification',
+          paymentStatus: 'Pending',
+          feeAmount: typeof reg.feeAmount === 'number' ? reg.feeAmount : 300,
+          accessRequestNote: reg.adminNotes || undefined,
+          accessRequestedAt: reg.registeredAt || new Date().toISOString(),
+          enrolledAt: reg.registeredAt || new Date().toISOString(),
+          updatedAt: reg.registeredAt || new Date().toISOString(),
+        } as CourseEnrollment);
+      });
+    } catch {
+      // non-blocking
+    }
+
+    // Same-browser local cache merge (helpful when testing on the same device)
+    try {
+      const localEnrollments = standaloneMockService.getEnrollments();
+      localEnrollments.forEach((en) => {
+        if (this.isPendingCourseAccessRequest(en)) {
+          putRecord(en);
+        }
+      });
+    } catch {
+      // non-blocking
+    }
+
+    const sorted = Array.from(byKey.values()).sort((a, b) =>
       String(b.accessRequestedAt || b.updatedAt || b.enrolledAt || '').localeCompare(
         String(a.accessRequestedAt || a.updatedAt || a.enrolledAt || '')
       )

@@ -1467,8 +1467,8 @@ export const CourseLearningPage: React.FC = () => {
                 <span>Course Access Request Pending Admin Approval</span>
               </div>
               <p className="text-amber-900 leading-relaxed">
-                Admin has been notified of your request (Ref:{' '}
-                <strong className="font-mono">{pendingAccessRequest.registrationNumber}</strong>). After verification, Admin will send your personal single-use course access link on WhatsApp — or click <strong>Check If Approved</strong> below once unlocked.
+                Your course access request (Ref:{' '}
+                <strong className="font-mono">{pendingAccessRequest.registrationNumber}</strong>) has been sent directly to the OpenFrame Admin Dashboard for approval. Once Admin approves, click <strong>Check If Approved</strong> below or open the personal link sent by Admin.
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
@@ -1531,8 +1531,8 @@ export const CourseLearningPage: React.FC = () => {
               className="flex-1 py-3 px-4 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs text-center transition-colors cursor-pointer whitespace-nowrap shadow-sm"
             >
               {pendingAccessRequest
-                ? 'Open Access Request & Contact Admin'
-                : 'Request Course Access & Contact Admin'}
+                ? 'View Submitted Access Request'
+                : 'Submit Course Request & Notify Admin'}
             </button>
             <button
               type="button"
@@ -1542,20 +1542,6 @@ export const CourseLearningPage: React.FC = () => {
               View Syllabus
             </button>
           </div>
-
-          <AdminCertificateContactCard
-            mode="course_access"
-            compact
-            context={{
-              studentName: studentName || undefined,
-              studentEmail: studentEmail || undefined,
-              registrationNumber: pendingAccessRequest?.registrationNumber || studentProfile?.registrationNumber || undefined,
-              mobileNumber: pendingAccessRequest?.mobileNumber || studentProfile?.mobileNumber || undefined,
-              courseTitle: course.title,
-              courseId: course.id,
-              feeAmountInr: gatePricing.finalPriceInr,
-            }}
-          />
 
           {isEducatorOrAdmin && (
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">

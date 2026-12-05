@@ -110,15 +110,17 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
 
       {/* Direct action links */}
       <div className="flex flex-wrap items-center gap-2">
-        <a
-          href={whatsappUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors"
-        >
-          <MessageCircle className="w-4 h-4" />
-          <span>{isCourseAccess ? 'WhatsApp Admin for Access' : 'WhatsApp Admin for Certificate'}</span>
-        </a>
+        {!isCourseAccess && (
+          <a
+            href={whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors"
+          >
+            <MessageCircle className="w-4 h-4" />
+            <span>WhatsApp Admin for Certificate</span>
+          </a>
+        )}
 
         <a
           href={`tel:${adminInfo.phoneTel}`}

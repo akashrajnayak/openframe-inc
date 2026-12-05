@@ -37,8 +37,14 @@ import {
   ShieldCheck,
   Settings,
   CreditCard,
+  MessageCircle,
+  Copy,
+  KeyRound,
+  Loader2,
+  Link2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { buildStudentAccessGrantWhatsAppUrl } from '../utils/adminContact';
 import { AdminSidebar, AdminModuleKey } from '../components/admin/AdminSidebar';
 import { AdminTopNav } from '../components/admin/AdminTopNav';
 import { AdminLoginPage } from './AdminLoginPage';
@@ -120,6 +126,7 @@ export const AdminPage: React.FC = () => {
     adminCredentialSession,
     isAdminSession,
     isSuperAdmin,
+    loginGoogle,
     logout,
     loading: authLoading,
   } = useAuth();
@@ -196,6 +203,18 @@ export const AdminPage: React.FC = () => {
   const [pendingAccessRequests, setPendingAccessRequests] = useState<CourseEnrollment[]>([]);
   const [liveAdminNotifs, setLiveAdminNotifs] = useState<LmsNotification[]>([]);
   const [isMigrationModalOpen, setIsMigrationModalOpen] = useState(false);
+  const [dashboardApprovingId, setDashboardApprovingId] = useState<string | null>(null);
+  const [dashboardGrantedLink, setDashboardGrantedLink] = useState<{
+    studentName: string;
+    studentEmail?: string;
+    studentMobile?: string;
+    registrationNumber?: string;
+    courseTitle: string;
+    accessUrl: string;
+  } | null>(null);
+  const [dashboardCopied, setDashboardCopied] = useState(false);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const seenAccessIdsRef = React.useRef<Set<string> | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
@@ -346,27 +365,37 @@ export const AdminPage: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isAdminSession) return;
     loadData();
-    refreshMarketplaceCount();
-  }, []);
+    void refreshMarketplaceCount();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdminSession, currentUser?.uid]);
 
   // Real-time Firestore listener for incoming student Course Access Requests
   useEffect(() => {
     if (!isAdminSession || !currentUser) return;
-    const enrollmentsQ = query(collection(db, 'course_enrollments'), limit(150));
+    const enrollmentsQ = query(collection(db, 'course_enrollments'), limit(200));
     const unsubscribe = onSnapshot(
       enrollmentsQ,
-      (snap) => {
-        const all = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
-        const pending = all
-          .filter((e) => lmsService.isPendingCourseAccessRequest(e))
-          .sort((a, b) =>
-            String(b.accessRequestedAt || b.updatedAt || b.enrolledAt || '').localeCompare(
-              String(a.accessRequestedAt || a.updatedAt || a.enrolledAt || '')
-            )
-          );
-        setPendingAccessRequests(pending);
-        setPendingCourseApprovalsCount(pending.length + pendingCertCount);
+      () => {
+        lmsService
+          .getCourseAccessRequests()
+          .then((res) => {
+            const pending = res.pending || [];
+            if (seenAccessIdsRef.current !== null) {
+              const newlyArrived = pending.filter((p) => !seenAccessIdsRef.current?.has(p.id));
+              if (newlyArrived.length > 0) {
+                const latest = newlyArrived[0];
+                showToast(
+                  `New course request from ${latest.studentName || 'Student'} for "${latest.courseTitle || latest.courseId}"`
+                );
+              }
+            }
+            seenAccessIdsRef.current = new Set(pending.map((p) => p.id));
+            setPendingAccessRequests(pending);
+            setPendingCourseApprovalsCount(pending.length + pendingCertCount);
+          })
+          .catch(() => {});
       },
       () => {
         // non-blocking if permissions not yet established
@@ -376,10 +405,75 @@ export const AdminPage: React.FC = () => {
   }, [isAdminSession, currentUser, pendingCertCount]);
 
   useEffect(() => {
-    if (activeModule === 'courses' || activeModule === 'course_approvals') {
-      refreshMarketplaceCount();
+    if (activeModule === 'courses' || activeModule === 'course_approvals' || activeModule === 'dashboard') {
+      void refreshMarketplaceCount();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeModule]);
+
+  const handleConnectGoogleSync = async () => {
+    setConnectingGoogle(true);
+    try {
+      await loginGoogle();
+      showToast('Google Super Admin connected — syncing live student course requests.');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not connect Google account right now.');
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
+  const handleDashboardQuickApprove = async (req: CourseEnrollment) => {
+    setDashboardApprovingId(req.id);
+    try {
+      const adminActor =
+        currentUser?.email || adminCredentialSession?.email || 'akashrajnayak@gmail.com';
+      const result = await lmsService.approveCourseAccessByAdmin({
+        enrollmentId: req.id,
+        studentId: req.studentId,
+        studentName: req.studentName || 'OpenFrame Student',
+        studentEmail: req.studentEmail || '',
+        mobileNumber: req.mobileNumber || req.studentPhone,
+        registrationNumber: req.registrationNumber,
+        courseId: req.courseId,
+        courseTitle: req.courseTitle || req.courseId,
+        feeAmount: req.feeAmount,
+        adminEmail: adminActor,
+        reviewNote: 'Course access verified by Admin · Single-use WhatsApp link issued',
+      });
+      setDashboardGrantedLink({
+        studentName: result.enrollment.studentName,
+        studentEmail: result.enrollment.studentEmail,
+        studentMobile: result.enrollment.mobileNumber || result.enrollment.studentPhone,
+        registrationNumber: result.enrollment.registrationNumber,
+        courseTitle: result.enrollment.courseTitle,
+        accessUrl: result.accessUrl,
+      });
+      setDashboardCopied(false);
+      await logActivity(
+        'Approved Course Access & Generated Link',
+        'course_access_links',
+        result.accessLink.tokenId,
+        `Issued single-use WhatsApp link for ${req.studentName} on "${req.courseTitle || req.courseId}"`
+      ).catch(() => {});
+      showToast(`Single-use course link ready for ${req.studentName}! Send it on WhatsApp.`);
+      await refreshMarketplaceCount();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to approve course access right now.');
+    } finally {
+      setDashboardApprovingId(null);
+    }
+  };
+
+  const handleCopyDashboardLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setDashboardCopied(true);
+      setTimeout(() => setDashboardCopied(false), 2400);
+    } catch {
+      showToast('Copy failed — please copy the link manually.');
+    }
+  };
 
   // Auth & RBAC gating are enforced uniformly by DashboardShell
 
@@ -1084,17 +1178,247 @@ export const AdminPage: React.FC = () => {
 
         <main className="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto">
           <div className="space-y-6">
+          {/* Live Database Sync Prompt when signed in with Username & Password only */}
+          {isAdminSession && !currentUser && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-bold text-amber-950">
+                    Connect Google (akashrajnayak@gmail.com) to Stream Live Student Course Requests
+                  </p>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    You signed in with Admin Username &amp; Password. Link your Super Admin Google account once so incoming student course access requests from other devices sync live from Firebase.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={connectingGoogle}
+                onClick={handleConnectGoogleSync}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-amber-900 hover:bg-amber-950 text-white text-xs font-semibold shrink-0 disabled:opacity-60 cursor-pointer"
+              >
+                {connectingGoogle ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="w-3.5 h-3.5" />
+                )}
+                <span>{connectingGoogle ? 'Connecting...' : 'Sign in with Google'}</span>
+              </button>
+            </div>
+          )}
+
           {/* MODULE 1: DASHBOARD OVERVIEW */}
           {activeModule === 'dashboard' && (
-            <AdminDashboardOverview
-              metrics={dashboardMetrics}
-              recentSubmissions={recentSubmissions}
-              monthlyTrends={monthlyTrends}
-              statusDistribution={statusDistribution}
-              lmsTelemetry={lmsTelemetry}
-              onSelectModule={(key) => setActiveModule(key)}
-              onViewRecord={(record, key) => setInspectedRecord({ data: record, moduleKey: key })}
-            />
+            <>
+              {/* Live Incoming Student Course Access Requests Card */}
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        pendingAccessRequests.length > 0
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      <BellRing className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-sm font-bold text-slate-900">
+                          Incoming Student Course Access Requests
+                        </h2>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            pendingAccessRequests.length > 0
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {pendingAccessRequests.length} Pending
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Students requesting course access appear here live. Verify and generate a single-use WhatsApp course link.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void refreshMarketplaceCount()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Refresh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('course_approvals')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0F2F28] hover:bg-[#143d34] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Course Approvals Queue</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Ready WhatsApp Link Banner after Quick Approval */}
+                {dashboardGrantedLink && (
+                  <div className="mx-5 mt-4 p-4 rounded-xl bg-emerald-50 border border-emerald-200 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="text-xs font-bold text-emerald-950">
+                            Single-Use Course Link Ready for {dashboardGrantedLink.studentName}
+                          </p>
+                          <p className="text-[11px] text-emerald-800 mt-0.5">
+                            Course: <span className="font-semibold">{dashboardGrantedLink.courseTitle}</span>
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDashboardGrantedLink(null)}
+                        className="text-emerald-700 hover:text-emerald-900 p-1 cursor-pointer"
+                        aria-label="Dismiss link banner"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2 bg-white border border-emerald-200 rounded-lg px-3 py-2 text-[11px] font-mono text-slate-700 overflow-x-auto">
+                      <Link2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span className="truncate">{dashboardGrantedLink.accessUrl}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a
+                        href={buildStudentAccessGrantWhatsAppUrl({
+                          studentName: dashboardGrantedLink.studentName,
+                          studentEmail: dashboardGrantedLink.studentEmail,
+                          studentMobile: dashboardGrantedLink.studentMobile,
+                          registrationNumber: dashboardGrantedLink.registrationNumber,
+                          courseTitle: dashboardGrantedLink.courseTitle,
+                          accessUrl: dashboardGrantedLink.accessUrl,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>Send Link on WhatsApp</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyDashboardLink(dashboardGrantedLink.accessUrl)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 text-xs font-semibold cursor-pointer"
+                      >
+                        {dashboardCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{dashboardCopied ? 'Copied!' : 'Copy Link'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {pendingAccessRequests.length > 0 ? (
+                  <div className="divide-y divide-slate-100">
+                    {pendingAccessRequests.slice(0, 6).map((req) => (
+                      <div
+                        key={req.id}
+                        className="px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-slate-900">
+                              {req.studentName || 'Student Learner'}
+                            </span>
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              Pending Approval
+                            </span>
+                            {typeof req.feeAmount === 'number' && req.feeAmount > 0 && (
+                              <span className="text-[11px] font-semibold text-emerald-700">
+                                ₹{req.feeAmount.toLocaleString('en-IN')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-[#0F2F28] truncate">
+                            {req.courseTitle || req.courseId}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                            {req.studentEmail && <span>{req.studentEmail}</span>}
+                            {(req.mobileNumber || req.studentPhone) && (
+                              <span className="font-mono text-slate-700">
+                                {req.mobileNumber || req.studentPhone}
+                              </span>
+                            )}
+                            {(req.accessRequestedAt || req.enrolledAt) && (
+                              <span>
+                                {new Date(req.accessRequestedAt || req.enrolledAt).toLocaleString('en-IN', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            )}
+                          </div>
+                          {req.accessRequestNote && (
+                            <p className="text-[11px] text-slate-600 italic truncate">
+                              Note: {req.accessRequestNote}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={dashboardApprovingId === req.id}
+                            onClick={() => void handleDashboardQuickApprove(req)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                          >
+                            {dashboardApprovingId === req.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {dashboardApprovingId === req.id
+                                ? 'Approving...'
+                                : 'Approve & Create WhatsApp Link'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="px-5 py-3.5 text-xs text-slate-500 flex items-center justify-between gap-2">
+                    <span>
+                      No pending course access requests right now. New student requests will appear here automatically.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('course_approvals')}
+                      className="text-emerald-700 font-semibold hover:underline shrink-0 cursor-pointer"
+                    >
+                      View History
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <AdminDashboardOverview
+                metrics={dashboardMetrics}
+                recentSubmissions={recentSubmissions}
+                monthlyTrends={monthlyTrends}
+                statusDistribution={statusDistribution}
+                lmsTelemetry={lmsTelemetry}
+                onSelectModule={(key) => setActiveModule(key)}
+                onViewRecord={(record, key) => setInspectedRecord({ data: record, moduleKey: key })}
+              />
+            </>
           )}
 
           {/* MODULE 2: GENERAL ENQUIRIES */}

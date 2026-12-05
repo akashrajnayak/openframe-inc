@@ -495,9 +495,8 @@ service cloud.firestore {
           (request.auth.token.email_verified == true && resource.data.studentEmail == request.auth.token.email)
         )
       );
-      allow create: if isValidId(id) && isSignedIn() &&
-        (incoming().studentId == request.auth.uid || isLmsEducatorOrAdmin()) &&
-        incoming().courseId is string && incoming().courseId.size() <= 128 &&
+      allow create: if isValidId(id) &&
+        incoming().courseId is string && incoming().courseId.size() >= 2 && incoming().courseId.size() <= 128 &&
         incoming().status in ['Submitted', 'Pending Verification', 'Verified', 'Pending Payment', 'Payment Completed', 'Approved', 'Rejected', 'Cancelled', 'Active', 'Completed', 'Suspended'] &&
         (!('homeAddress' in incoming()) || (incoming().homeAddress is string && incoming().homeAddress.size() <= 300)) &&
         (!('flatNumber' in incoming()) || (incoming().flatNumber is string && incoming().flatNumber.size() <= 60)) &&
@@ -510,6 +509,8 @@ service cloud.firestore {
         (
           isLmsEducatorOrAdmin() ||
           (
+            isSignedIn() &&
+            incoming().studentId == request.auth.uid &&
             hasValidRedemptionAccessLink(incoming()) &&
             incoming().status == 'Approved' &&
             incoming().accessLinkStatus == 'redeemed' &&
@@ -518,11 +519,18 @@ service cloud.firestore {
             (!('certificateApprovalStatus' in incoming()) || incoming().certificateApprovalStatus in ['Not Requested', 'Pending Admin Approval'])
           ) ||
           (
+            (
+              (isSignedIn() && incoming().studentId == request.auth.uid) ||
+              (!isSignedIn() && incoming().studentId is string && incoming().studentId.matches('^local_learner_[a-zA-Z0-9_\\-]{4,64}$'))
+            ) &&
+            incoming().studentName is string && incoming().studentName.size() >= 1 && incoming().studentName.size() <= 120 &&
+            incoming().courseTitle is string && incoming().courseTitle.size() >= 2 && incoming().courseTitle.size() <= 300 &&
             !('adminApprovedBy' in incoming()) &&
             !('adminApprovedAt' in incoming()) &&
             !('adminReviewNote' in incoming()) &&
             !('accessLinkToken' in incoming()) &&
             !('accessLinkStatus' in incoming()) &&
+            !('verifiedServerSide' in incoming()) &&
             incoming().status in ['Submitted', 'Pending Verification'] &&
             (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'Pending') &&
             (!('certificateApprovalStatus' in incoming()) || incoming().certificateApprovalStatus in ['Not Requested', 'Pending Admin Approval'])
@@ -548,6 +556,29 @@ service cloud.firestore {
           incoming().accessLinkStatus == 'redeemed' &&
           incoming().adminApprovedBy == get(/databases/$(database)/documents/course_access_links/$(incoming().accessLinkToken)).data.createdByAdmin &&
           incoming().adminApprovedAt == get(/databases/$(database)/documents/course_access_links/$(incoming().accessLinkToken)).data.createdAt
+        ) ||
+        (
+          isSignedIn() &&
+          existing().studentId == request.auth.uid &&
+          existing().status in ['Submitted', 'Pending Verification', 'Rejected'] &&
+          incoming().studentId == existing().studentId &&
+          incoming().courseId == existing().courseId &&
+          incoming().status == 'Pending Verification' &&
+          (!('paymentStatus' in incoming()) || incoming().paymentStatus == 'Pending') &&
+          !('adminApprovedBy' in incoming()) &&
+          !('adminApprovedAt' in incoming()) &&
+          !('adminReviewNote' in incoming()) &&
+          !('accessLinkToken' in incoming()) &&
+          !('accessLinkStatus' in incoming()) &&
+          !('verifiedServerSide' in incoming()) &&
+          (!('homeAddress' in incoming()) || (incoming().homeAddress is string && incoming().homeAddress.size() <= 300)) &&
+          (!('flatNumber' in incoming()) || (incoming().flatNumber is string && incoming().flatNumber.size() <= 60)) &&
+          (!('streetAddress' in incoming()) || (incoming().streetAddress is string && incoming().streetAddress.size() <= 240)) &&
+          (!('pincode' in incoming()) || (incoming().pincode is string && incoming().pincode.size() <= 12)) &&
+          (!('mobileNumber' in incoming()) || (incoming().mobileNumber is string && incoming().mobileNumber.size() <= 20)) &&
+          (!('alternativeMobileNumber' in incoming()) || (incoming().alternativeMobileNumber is string && incoming().alternativeMobileNumber.size() <= 20)) &&
+          (!('state' in incoming()) || (incoming().state is string && incoming().state.size() <= 80)) &&
+          (!('accessRequestNote' in incoming()) || (incoming().accessRequestNote is string && incoming().accessRequestNote.size() <= 500))
         ) ||
         (
           isSignedIn() &&
@@ -759,9 +790,21 @@ service cloud.firestore {
     match /notifications/{id} {
       allow get: if isValidId(id) && (isAdmin() || (isSignedIn() && (resource.data.recipientId == request.auth.uid || resource.data.recipientId == request.auth.token.email)));
       allow list: if isAdmin() || (isSignedIn() && (resource.data.recipientId == request.auth.uid || resource.data.recipientId == request.auth.token.email));
-      allow create: if isValidId(id) && isSignedIn() &&
-        incoming().recipientId is string && incoming().recipientId.size() <= 128 &&
-        incoming().title is string && incoming().title.size() <= 200;
+      allow create: if isValidId(id) && (
+        (
+          isSignedIn() &&
+          incoming().recipientId is string && incoming().recipientId.size() <= 128 &&
+          incoming().title is string && incoming().title.size() <= 200
+        ) ||
+        (
+          incoming().type == 'course_access_request' &&
+          incoming().recipientId == 'akashrajnayak@gmail.com' &&
+          incoming().recipientRole == 'ADMIN' &&
+          incoming().read == false &&
+          incoming().title is string && incoming().title.size() >= 3 && incoming().title.size() <= 200 &&
+          incoming().message is string && incoming().message.size() <= 1000
+        )
+      );
       allow update: if isValidId(id) && (
         isAdmin() ||
         (isSignedIn() && resource.data.recipientId == request.auth.uid &&
