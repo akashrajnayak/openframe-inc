@@ -20,6 +20,7 @@ export interface LiveRazorpayConfig {
   keyId: string | null;
   keyIdPrefix?: string | null;
   mode?: 'live' | 'test';
+  source?: string;
   currency: string;
   note: string;
   backendReachable: boolean;
@@ -170,15 +171,18 @@ export async function fetchLiveRazorpayConfig(): Promise<LiveRazorpayConfig> {
         backendReachable: false,
       };
     }
+    const publicKeyId =
+      typeof data.keyId === 'string' && data.keyId.trim() ? data.keyId.trim() : null;
     return {
       ok: Boolean(data.ok),
-      configured: Boolean(data.configured && data.keyId && !data.authFailed),
+      configured: Boolean(data.configured && publicKeyId && !data.authFailed),
       hasSavedKeys: Boolean(data.hasSavedKeys),
       authVerified: Boolean(data.authVerified),
       authFailed: Boolean(data.authFailed),
-      keyId: data.configured && !data.authFailed ? data.keyId || null : null,
-      keyIdPrefix: data.keyIdPrefix || null,
+      keyId: publicKeyId,
+      keyIdPrefix: data.keyIdPrefix || (publicKeyId ? publicKeyId.slice(0, 14) : null),
       mode: data.mode === 'test' ? 'test' : 'live',
+      source: typeof data.source === 'string' ? data.source : undefined,
       currency: data.currency || 'INR',
       note: data.note || '',
       backendReachable: true,
@@ -315,6 +319,13 @@ export async function launchLiveRazorpayPayment(
 
   const authHeaders = await getOptionalAuthHeader();
 
+  const cleanedNotes: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.notes || {})) {
+    const ck = String(k || '').trim();
+    const cv = String(v ?? '').trim();
+    if (ck && cv) cleanedNotes[ck] = cv;
+  }
+
   // 1. Create authentic Razorpay order on server (uses server-side RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET)
   const orderResp = await fetch('/api/payments/razorpay/order', {
     method: 'POST',
@@ -328,7 +339,7 @@ export async function launchLiveRazorpayPayment(
       courseId: params.courseId,
       institutionId: params.institutionId || 'OPENFRAME_MARKETPLACE',
       purpose: params.purpose,
-      notes: params.notes || {},
+      notes: cleanedNotes,
     }),
   });
 
@@ -375,7 +386,7 @@ export async function launchLiveRazorpayPayment(
       description: params.description.slice(0, 200),
       order_id: orderData.order.id,
       ...(Object.keys(prefill).length > 0 ? { prefill } : {}),
-      notes: params.notes || {},
+      ...(Object.keys(cleanedNotes).length > 0 ? { notes: cleanedNotes } : {}),
       theme: {
         color: '#123D32',
       },
@@ -504,6 +515,13 @@ export async function createRazorpayPaymentLink(
     throw new Error('Invalid payment amount.');
   }
 
+  const cleanedNotes: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params.notes || {})) {
+    const ck = String(k || '').trim();
+    const cv = String(v ?? '').trim();
+    if (ck && cv) cleanedNotes[ck] = cv;
+  }
+
   const authHeaders = await getOptionalAuthHeader();
   const resp = await fetch('/api/payments/razorpay/payment-link', {
     method: 'POST',
@@ -518,10 +536,10 @@ export async function createRazorpayPaymentLink(
       institutionId: params.institutionId || 'OPENFRAME_MARKETPLACE',
       purpose: params.purpose,
       description: params.description,
-      customerName: params.customerName,
+      customerName: params.customerName ? params.customerName.trim() : undefined,
       customerEmail: sanitizeCustomerEmail(params.customerEmail),
       customerPhone: sanitizeIndianMobile(params.customerPhone),
-      notes: params.notes || {},
+      notes: cleanedNotes,
     }),
   });
 

@@ -307,35 +307,26 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
   if (!isOpen || !course) return null;
 
   const validateBeforeRazorpay = (): string | null => {
-    const cleanName = fullName.trim();
     const cleanEmail = email.trim();
     const cleanMobile = mobileNumber.replace(/\D/g, '');
     const cleanAltMobile = alternativeMobileNumber.replace(/\D/g, '');
     const cleanPin = pincode.replace(/\D/g, '');
+    const cleanParentMobile = parentMobile.replace(/\D/g, '');
 
-    if (!cleanName || cleanName.length < 2) {
-      return 'Please enter your full name before proceeding to Razorpay checkout.';
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return 'Please enter a valid email address (or leave it blank).';
     }
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return 'Please enter a valid email address for your Razorpay receipt and course access.';
-    }
-    if (cleanMobile.length !== 10) {
-      return 'Please enter a valid 10-digit mobile number.';
+    if (cleanMobile.length > 0 && cleanMobile.length !== 10) {
+      return 'Mobile number must be 10 digits (or leave it blank).';
     }
     if (cleanAltMobile.length > 0 && cleanAltMobile.length !== 10) {
-      return 'Alternative mobile number must be 10 digits (or leave blank).';
+      return 'Alternative mobile number must be 10 digits (or leave it blank).';
     }
-    if (!homeAddress.trim() || !streetAddress.trim() || !city.trim()) {
-      return 'Please complete your Home Address, Street/Area, and City.';
+    if (cleanPin.length > 0 && cleanPin.length !== 6) {
+      return 'Pin Code must be 6 digits (or leave it blank).';
     }
-    if (!stateName.trim()) {
-      return 'Please select your State / Union Territory.';
-    }
-    if (cleanPin.length !== 6) {
-      return 'Please enter a valid 6-digit Pin Code.';
-    }
-    if (isMinor && (!parentName.trim() || parentMobile.replace(/\D/g, '').length < 10)) {
-      return 'Guardian name and 10-digit guardian mobile number are required for learners under 18.';
+    if (isMinor && cleanParentMobile.length > 0 && cleanParentMobile.length !== 10) {
+      return 'Guardian mobile number must be 10 digits (or leave it blank).';
     }
     if (!consentAccepted) {
       return 'Please confirm the Razorpay checkout and DPDP Act 2023 learner policy checkbox.';
@@ -352,6 +343,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
   const finalizeVerifiedPaidEnrollment = async (receipt: VerifiedPaymentReceipt) => {
     setProcessing(true);
     try {
+      const resolvedName =
+        fullName.trim() || currentUser?.displayName || studentProfile?.fullName || 'OpenFrame Learner';
+      const resolvedEmail = email.trim() || currentUser?.email || studentProfile?.email || '';
       const cleanMobile = mobileNumber.replace(/\D/g, '').slice(0, 10);
       const cleanAltMobile = alternativeMobileNumber.replace(/\D/g, '').slice(0, 10);
       const cleanPin = pincode.replace(/\D/g, '').slice(0, 6);
@@ -359,12 +353,12 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
       const learner = currentUser
         ? {
             uid: currentUser.uid,
-            fullName: fullName.trim(),
-            email: email.trim(),
+            fullName: resolvedName,
+            email: resolvedEmail,
           }
         : standaloneMockService.saveUserData(activeLearnerUid, {
-            fullName: fullName.trim(),
-            email: email.trim(),
+            fullName: resolvedName,
+            email: resolvedEmail,
             phone: cleanMobile,
           });
 
@@ -382,8 +376,8 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
         course,
         {
           uid: learner.uid,
-          fullName: fullName.trim(),
-          email: email.trim(),
+          fullName: resolvedName,
+          email: resolvedEmail,
           registrationNumber: regNo,
           studentIdNumber: studentIdNumber.trim() || undefined,
           dob: dob || undefined,
@@ -416,10 +410,10 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
       );
 
       storageService.saveStudentRegistration({
-        fullName: fullName.trim(),
+        fullName: resolvedName,
         mobileNumber: cleanMobile,
         alternativeMobileNumber: cleanAltMobile || undefined,
-        emailAddress: email.trim(),
+        emailAddress: resolvedEmail,
         dob: dob || '',
         country: 'India',
         state: stateName.trim(),
@@ -884,6 +878,32 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     )}
                   </div>
                 </div>
+                {/* Active Razorpay Public Key Readout */}
+                {!loadingGateway && razorpayConfig && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/90 border border-emerald-200/80 text-[11px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <KeyRound className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
+                      <span className="font-semibold text-slate-600">Razorpay Payment Key:</span>
+                      <span className="font-mono font-bold text-slate-900 truncate">
+                        {razorpayConfig.keyId || 'Not configured'}
+                      </span>
+                    </div>
+                    {razorpayConfig.keyId && (
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                          razorpayConfig.authFailed
+                            ? 'bg-rose-100 text-rose-800'
+                            : razorpayConfig.mode === 'test'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {(razorpayConfig.mode || 'live').toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {razorpayConfig?.authFailed || (!loadingGateway && razorpayConfig && !razorpayConfig.configured) ? (
                   <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2.5">
                     <div className="font-bold">
@@ -894,8 +914,15 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     <p className="leading-relaxed">
                       {razorpayConfig?.authFailed ? (
                         <>
-                          The currently saved Key ID
-                          {razorpayConfig.keyIdPrefix ? ` (${razorpayConfig.keyIdPrefix}…)` : ''} and Key Secret do not match or were regenerated in Razorpay Dashboard.
+                          The configured Key ID{' '}
+                          {razorpayConfig.keyId ? (
+                            <span className="font-mono font-bold bg-rose-100 px-1.5 py-0.5 rounded">
+                              {razorpayConfig.keyId}
+                            </span>
+                          ) : razorpayConfig.keyIdPrefix ? (
+                            `(${razorpayConfig.keyIdPrefix}…)`
+                          ) : null}{' '}
+                          and its Key Secret do not match or were regenerated in Razorpay Dashboard.
                         </>
                       ) : (
                         razorpayConfig?.note ||
@@ -970,19 +997,23 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                 </div>
               )}
 
-              {/* Section 1: Student Identity & Academic IDs */}
+              {/* Section 1: Student Identity & Academic IDs (Optional) */}
               <div className="space-y-3">
-                <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
-                  <IdCard className="w-3.5 h-3.5 text-[#123D32]" />
-                  <span>1. Student KYC Identity &amp; Contact</span>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+                  <div className="flex items-center gap-2">
+                    <IdCard className="w-3.5 h-3.5 text-[#123D32]" />
+                    <span>1. Student KYC Identity &amp; Contact</span>
+                  </div>
+                  <span className="text-[10px] font-semibold normal-case text-slate-400">
+                    Optional — you can proceed directly to Razorpay
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Full Name *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Full Name</label>
                     <input
                       type="text"
-                      required
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Full legal name for receipt & certificate"
@@ -990,10 +1021,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Email Address *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Email Address</label>
                     <input
                       type="email"
-                      required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="student@example.com"
@@ -1001,10 +1031,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Mobile Number (10 Digits) *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Mobile Number (10 Digits)</label>
                     <input
                       type="tel"
-                      required
                       inputMode="numeric"
                       maxLength={10}
                       value={mobileNumber}
@@ -1014,7 +1043,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Alternative Mobile (Optional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Alternative Mobile</label>
                     <input
                       type="tel"
                       inputMode="numeric"
@@ -1028,7 +1057,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Student / College ID (Optional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Student / College ID</label>
                     <input
                       type="text"
                       value={studentIdNumber}
@@ -1038,7 +1067,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Date of Birth (Optional)</label>
+                    <label className="block font-bold text-slate-700 mb-1">Date of Birth</label>
                     <input
                       type="date"
                       value={dob}
@@ -1049,19 +1078,23 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                 </div>
               </div>
 
-              {/* Section 2: Residential Address & State */}
+              {/* Section 2: Residential Address & State (Optional) */}
               <div className="space-y-3">
-                <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
-                  <span>2. Residential Address &amp; State (Student KYC)</span>
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
+                  <div className="flex items-center gap-2">
+                    <MapPin className="w-3.5 h-3.5 text-[#123D32]" />
+                    <span>2. Residential Address &amp; State</span>
+                  </div>
+                  <span className="text-[10px] font-semibold normal-case text-slate-400">
+                    Optional
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Home / Building Address *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Home / Building Address</label>
                     <input
                       type="text"
-                      required
                       value={homeAddress}
                       onChange={(e) => setHomeAddress(e.target.value)}
                       placeholder="House / Building Name"
@@ -1079,10 +1112,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block font-bold text-slate-700 mb-1">Street / Area / Landmark *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Street / Area / Landmark</label>
                     <input
                       type="text"
-                      required
                       value={streetAddress}
                       onChange={(e) => setStreetAddress(e.target.value)}
                       placeholder="Street / Main Road / Landmark"
@@ -1090,10 +1122,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">City / Town *</label>
+                    <label className="block font-bold text-slate-700 mb-1">City / Town</label>
                     <input
                       type="text"
-                      required
                       value={city}
                       onChange={(e) => setCity(e.target.value)}
                       placeholder="e.g., Bengaluru"
@@ -1101,9 +1132,8 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">State / Union Territory *</label>
+                    <label className="block font-bold text-slate-700 mb-1">State / Union Territory</label>
                     <select
-                      required
                       value={stateName}
                       onChange={(e) => setStateName(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
@@ -1117,10 +1147,9 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Pin Code (6 Digits) *</label>
+                    <label className="block font-bold text-slate-700 mb-1">Pin Code (6 Digits)</label>
                     <input
                       type="text"
-                      required
                       inputMode="numeric"
                       maxLength={6}
                       value={pincode}
@@ -1178,25 +1207,23 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
               {isMinor && (
                 <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2.5">
                   <div className="font-bold text-amber-900">
-                    Parent / Guardian Details (Required for Learners Under 18)
+                    Parent / Guardian Details (Optional)
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
                       type="text"
-                      required
                       value={parentName}
                       onChange={(e) => setParentName(e.target.value)}
-                      placeholder="Guardian full name *"
+                      placeholder="Guardian full name"
                       className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900"
                     />
                     <input
                       type="tel"
-                      required
                       inputMode="numeric"
                       maxLength={10}
                       value={parentMobile}
                       onChange={(e) => setParentMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                      placeholder="Guardian 10-digit mobile *"
+                      placeholder="Guardian 10-digit mobile"
                       className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900 tabular-nums"
                     />
                   </div>

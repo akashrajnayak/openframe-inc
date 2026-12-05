@@ -65,12 +65,17 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
     fetch('/api/payments/razorpay/config')
       .then((r) => r.json())
       .then((data) => {
+        const returnedKeyId =
+          typeof data?.keyId === 'string' && data.keyId.trim() ? data.keyId.trim() : null;
+        if (returnedKeyId) {
+          setKeyId(returnedKeyId);
+        }
         if (data?.authFailed) {
           setServerAuthFailed(true);
-          setFailedKeyPrefix(typeof data?.keyIdPrefix === 'string' ? data.keyIdPrefix : null);
+          setFailedKeyPrefix(returnedKeyId || (typeof data?.keyIdPrefix === 'string' ? data.keyIdPrefix : null));
           setActiveKeyId(null);
-        } else if (data?.configured && typeof data?.keyId === 'string') {
-          setActiveKeyId(data.keyId);
+        } else if (data?.configured && returnedKeyId) {
+          setActiveKeyId(returnedKeyId);
         } else {
           setActiveKeyId(null);
         }
@@ -289,7 +294,11 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
                 )}
                 {serverAuthFailed && (
                   <div className="text-[11px] text-rose-700 font-semibold">
-                    Saved key{failedKeyPrefix ? ` (${failedKeyPrefix}…)` : ''} was rejected by Razorpay (401). Paste a fresh matching Key ID &amp; Key Secret below.
+                    Current Key ID{' '}
+                    {failedKeyPrefix ? (
+                      <span className="font-mono bg-rose-100 px-1.5 py-0.5 rounded">{failedKeyPrefix}</span>
+                    ) : null}{' '}
+                    was rejected by Razorpay (401). Paste its matching Key Secret (or a new Key ID &amp; Key Secret pair) below.
                   </div>
                 )}
               </div>

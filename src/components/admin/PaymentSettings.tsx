@@ -194,7 +194,7 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
         if (data?.settings) {
           const s = data.settings as ServerGatewayStatus;
           setServerStatus(s);
-          if (!fsDocData && s.keyId) {
+          if (s.keyId && (!fsDocData?.keyId || s.source === 'super_admin' || s.source === 'environment')) {
             setKeyId(s.keyId);
             setMode(s.mode || 'live');
             setEnabled(s.enabled);
@@ -562,19 +562,22 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
 
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Active Credential Source
+              Active Razorpay Key ID &amp; Source
             </div>
             <div className="mt-1.5 flex items-center gap-2">
-              <Lock className="w-4 h-4 text-blue-600 shrink-0" />
-              <span className="text-xs font-bold text-slate-800 truncate">
-                {serverStatus?.source === 'super_admin' || serverStatus?.source === 'super_admin_disabled'
-                  ? 'Admin Database Override'
-                  : serverStatus?.source === 'environment'
-                  ? 'Server Environment Secrets'
-                  : firestoreRecordMeta.exists
-                  ? 'payment_settings/razorpay'
-                  : 'Not configured yet'}
+              <KeyRound className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="text-xs font-mono font-bold text-slate-900 truncate">
+                {serverStatus?.keyId || keyId.trim() || 'Not configured'}
               </span>
+            </div>
+            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+              {serverStatus?.source === 'super_admin' || serverStatus?.source === 'super_admin_disabled'
+                ? 'Source: Admin Database Override'
+                : serverStatus?.source === 'environment'
+                ? 'Source: Server Environment Secrets'
+                : firestoreRecordMeta.exists
+                ? 'Source: payment_settings/razorpay'
+                : 'No credentials loaded yet'}
             </div>
           </div>
 

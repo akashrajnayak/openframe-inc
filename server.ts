@@ -4941,9 +4941,10 @@ Allowed Categories: ${catChoices.join(', ')}`,
       hasSavedKeys: creds.configured,
       authVerified: health.authVerified,
       authFailed: health.authFailed,
-      keyId: effectiveConfigured ? creds.keyId : null,
+      keyId: creds.keyId || null,
       keyIdPrefix: creds.keyId ? creds.keyId.slice(0, 14) : null,
       mode: creds.mode,
+      source: creds.source,
       currency: 'INR',
       note: health.authFailed
         ? health.error
