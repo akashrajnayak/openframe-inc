@@ -15,6 +15,7 @@ import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import { db, handleFirestoreError, OperationType, uploadDocumentToStorage, stripUndefinedDeep } from './firebase';
 import { standaloneMockService, standaloneApiFetch } from './standaloneMockService';
+import { isAuthenticRazorpayPaymentId, isFakeRazorpayOrderId } from './razorpayCheckoutService';
 import {
   StudentProgressRecord,
   VideoLearningSession,
@@ -162,11 +163,7 @@ export class LmsService {
 
     const PAID_STATUSES = new Set<CourseEnrollment['paymentStatus']>(['Paid', 'Scholarship']);
     const isEntryVerifiedPaid = (e?: CourseEnrollment | null): boolean =>
-      Boolean(
-        e &&
-          ((e.paymentStatus === 'Paid' && Boolean((e as any).razorpayPaymentId)) ||
-            e.paymentStatus === 'Scholarship')
-      );
+      this.isVerifiedPaidEnrollment(e);
 
     // Local write-through cache helper so post-Razorpay course unlock is instant even if Firestore lags
     const readCachedEnrollments = (uid: string): CourseEnrollment[] => {
@@ -262,7 +259,17 @@ export class LmsService {
       // Fall back to cached enrollment if Firestore read is temporarily unavailable
     }
 
-    const hasVerifiedRzp = Boolean(paymentMetadata?.razorpayPaymentId || (existingEnrollment as any)?.razorpayPaymentId);
+    const incomingPid = String(paymentMetadata?.razorpayPaymentId || '').trim();
+    const incomingOid = String(paymentMetadata?.razorpayOrderId || '').trim();
+    const hasAuthenticIncomingRzp =
+      isAuthenticRazorpayPaymentId(incomingPid) && !isFakeRazorpayOrderId(incomingOid);
+    const existingIsVerifiedPaid = isEntryVerifiedPaid(existingEnrollment);
+    const hasVerifiedRzp =
+      hasAuthenticIncomingRzp ||
+      Boolean(
+        existingIsVerifiedPaid &&
+          isAuthenticRazorpayPaymentId((existingEnrollment as any)?.razorpayPaymentId)
+      );
 
     const effectivePaymentStatus: CourseEnrollment['paymentStatus'] = (() => {
       if (paymentStatusOverride === 'Paid' && hasVerifiedRzp) {
@@ -271,10 +278,10 @@ export class LmsService {
       if (paymentStatusOverride === 'Scholarship') {
         return 'Scholarship';
       }
-      if (isEntryVerifiedPaid(existingEnrollment)) {
+      if (existingIsVerifiedPaid) {
         return existingEnrollment!.paymentStatus;
       }
-      return paymentStatusOverride || existingEnrollment?.paymentStatus || 'Pending';
+      return 'Pending';
     })();
 
     const ad = student.addressDetails || {};
@@ -321,9 +328,15 @@ export class LmsService {
       discountPercent: priced.discountPercent,
       enrolledAt: existingEnrollment?.enrolledAt || now,
       updatedAt: now,
-      ...(paymentMetadata?.razorpayOrderId ? { razorpayOrderId: paymentMetadata.razorpayOrderId } : {}),
-      ...(paymentMetadata?.razorpayPaymentId ? { razorpayPaymentId: paymentMetadata.razorpayPaymentId } : {}),
-      ...(hasVerifiedRzp ? { verifiedServerSide: true } : {}),
+      ...(hasAuthenticIncomingRzp && incomingOid ? { razorpayOrderId: incomingOid } : {}),
+      ...(hasAuthenticIncomingRzp ? { razorpayPaymentId: incomingPid, verifiedServerSide: true } : {}),
+      ...(!hasAuthenticIncomingRzp && existingIsVerifiedPaid && (existingEnrollment as any)?.razorpayPaymentId
+        ? {
+            razorpayPaymentId: (existingEnrollment as any).razorpayPaymentId,
+            razorpayOrderId: (existingEnrollment as any).razorpayOrderId,
+            verifiedServerSide: true,
+          }
+        : {}),
     } as CourseEnrollment;
 
     // Immediately store in localStorage (standalone mock store + write-through cache)
@@ -442,10 +455,25 @@ export class LmsService {
       this.isVerifiedPaidEnrollment(e);
     let cached: CourseEnrollment[] = [];
     if (typeof window !== 'undefined' && studentUid) {
+      const cacheKey = `openframe_verified_enrollments_v1_${studentUid}`;
       try {
-        const raw = localStorage.getItem(`openframe_verified_enrollments_v1_${studentUid}`);
+        const raw = localStorage.getItem(cacheKey);
         const parsed = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(parsed)) cached = parsed;
+        if (Array.isArray(parsed)) {
+          const cleaned = parsed.filter((item: CourseEnrollment) => {
+            if (!item) return false;
+            const pid = String((item as any).razorpayPaymentId || '').trim();
+            const oid = String((item as any).razorpayOrderId || '').trim();
+            if (pid && !isAuthenticRazorpayPaymentId(pid)) return false;
+            if (oid && isFakeRazorpayOrderId(oid)) return false;
+            if (item.paymentStatus === 'Paid' && !this.isVerifiedPaidEnrollment(item)) return false;
+            return true;
+          });
+          if (cleaned.length !== parsed.length) {
+            localStorage.setItem(cacheKey, JSON.stringify(cleaned));
+          }
+          cached = cleaned;
+        }
       } catch {
         cached = [];
       }
@@ -508,13 +536,20 @@ export class LmsService {
     if (!enrollment) return false;
     const blockedStatuses = ['Suspended', 'Rejected', 'Cancelled'];
     if (blockedStatuses.includes(String(enrollment.status || ''))) return false;
-    // Require server-verified Razorpay payment (or Admin Scholarship grant) to unlock every course
-    return Boolean(
-      (enrollment.paymentStatus === 'Paid' &&
-        Boolean((enrollment as any).razorpayPaymentId) &&
-        String((enrollment as any).razorpayPaymentId).length >= 6) ||
-        enrollment.paymentStatus === 'Scholarship'
-    );
+    if (enrollment.paymentStatus === 'Scholarship') {
+      return true;
+    }
+    if (enrollment.paymentStatus !== 'Paid') {
+      return false;
+    }
+    const paymentId = String((enrollment as any).razorpayPaymentId || '').trim();
+    const orderId = String((enrollment as any).razorpayOrderId || '').trim();
+    const verifiedServerSide = (enrollment as any).verifiedServerSide === true;
+    // Strictly reject legacy mock/fake payment IDs (e.g., pay_OF..., order_OF...) or unverified records
+    if (!verifiedServerSide) return false;
+    if (!isAuthenticRazorpayPaymentId(paymentId)) return false;
+    if (orderId && isFakeRazorpayOrderId(orderId)) return false;
+    return true;
   }
 
   async getAllStudentProgress(studentUid: string): Promise<StudentProgressRecord[]> {

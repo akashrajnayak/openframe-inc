@@ -268,48 +268,24 @@ export const standaloneMockService = {
     return all[uid] || null;
   },
 
-  // --- Orders & Razorpay Client-Side Verification ---
-  createMockRazorpayOrder(params: {
-    amountInr: number;
-    courseId?: string;
-    institutionId?: string;
-    purpose?: string;
-    receipt?: string;
-    notes?: Record<string, unknown>;
-  }): { ok: true; keyId: string; order: StandaloneOrderRecord } {
-    const amountInr = Math.max(1, Math.round(Number(params.amountInr) || 300));
-    const orderId = `order_OF${Date.now().toString(36).toUpperCase()}${randomToken(6)}`;
-    const cleanNotes: Record<string, string> = {};
-    if (params.notes && typeof params.notes === 'object') {
-      for (const [k, v] of Object.entries(params.notes)) {
-        if (v !== undefined && v !== null) {
-          cleanNotes[String(k).slice(0, 60)] = String(v).slice(0, 200);
-        }
-      }
-    }
-    const order: StandaloneOrderRecord = {
-      id: orderId,
-      amount: amountInr * 100,
-      amountInr,
-      currency: 'INR',
-      receipt: String(params.receipt || `OFRCP_${Date.now()}`).slice(0, 40),
-      status: 'created',
-      courseId: params.courseId,
-      institutionId: params.institutionId || 'OPENFRAME_MARKETPLACE',
-      purpose: params.purpose || 'OpenFrame Course Enrollment',
-      notes: cleanNotes,
-      createdAt: new Date().toISOString(),
-    };
-    const orders = readJson<StandaloneOrderRecord[]>(KEYS.ORDERS, []);
-    orders.unshift(order);
-    writeJson(KEYS.ORDERS, orders.slice(0, 200));
-    return { ok: true, keyId: 'rzp_standalone_local', order };
+  // --- Strict Authentic Razorpay Verification Helpers (Zero Fake IDs) ---
+  isAuthenticRazorpayPaymentId(raw: unknown): boolean {
+    const id = String(raw || '').trim();
+    if (!/^pay_[A-Za-z0-9]{14}$/.test(id)) return false;
+    if (/^pay_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i.test(id)) return false;
+    return true;
   },
 
-  verifyMockRazorpayPayment(params: {
+  isFakeRazorpayOrderId(raw: unknown): boolean {
+    const id = String(raw || '').trim();
+    if (!id) return false;
+    return /^(order|plink)_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i.test(id);
+  },
+
+  recordVerifiedRazorpayReceipt(params: {
     razorpay_order_id: string;
-    razorpay_payment_id?: string;
-    razorpay_signature?: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
     userId?: string;
     studentName?: string;
     studentEmail?: string;
@@ -319,39 +295,37 @@ export const standaloneMockService = {
     purpose?: string;
     amountInr?: number;
     method?: 'UPI' | 'Card' | 'NetBanking' | 'Wallet';
-  }): {
-    verified: true;
-    orderId: string;
-    paymentId: string;
-    signature: string;
-    verifiedAt: string;
-    enrollmentVerificationToken: string;
-    paymentRecord: StandalonePaymentRecord;
-  } {
-    const orders = readJson<StandaloneOrderRecord[]>(KEYS.ORDERS, []);
-    const matchedOrder = orders.find((o) => o.id === params.razorpay_order_id);
-    if (matchedOrder) {
-      matchedOrder.status = 'paid';
-      writeJson(KEYS.ORDERS, orders);
+    verifiedAt?: string;
+  }): StandalonePaymentRecord | null {
+    const paymentId = String(params.razorpay_payment_id || '').trim();
+    const orderId = String(params.razorpay_order_id || '').trim();
+    const signature = String(params.razorpay_signature || '').trim();
+
+    if (
+      !this.isAuthenticRazorpayPaymentId(paymentId) ||
+      !orderId ||
+      this.isFakeRazorpayOrderId(orderId) ||
+      !signature ||
+      signature.startsWith('sig_local_')
+    ) {
+      return null;
     }
 
-    const paymentId = params.razorpay_payment_id || `pay_OF${Date.now().toString(36).toUpperCase()}${randomToken(6)}`;
-    const signature = params.razorpay_signature || `sig_local_${randomToken(24)}`;
-    const verifiedAt = new Date().toISOString();
+    const verifiedAt = params.verifiedAt || new Date().toISOString();
     const learner = this.getActiveLearner();
     const record: StandalonePaymentRecord = {
-      id: `pay_${Date.now().toString(36)}_${randomToken(4)}`,
-      orderId: params.razorpay_order_id,
+      id: paymentId,
+      orderId,
       paymentId,
       signature,
       userId: params.userId || learner.uid,
-      studentName: params.studentName || matchedOrder?.notes?.studentName || learner.fullName,
+      studentName: params.studentName || learner.fullName,
       studentEmail: params.studentEmail || learner.email,
-      courseId: params.courseId || matchedOrder?.courseId,
-      courseTitle: params.courseTitle || matchedOrder?.notes?.courseTitle,
-      institutionId: params.institutionId || matchedOrder?.institutionId || 'OPENFRAME_MARKETPLACE',
-      purpose: params.purpose || matchedOrder?.purpose || 'Course Enrollment Fee',
-      amountInr: params.amountInr || matchedOrder?.amountInr || 300,
+      courseId: params.courseId,
+      courseTitle: params.courseTitle,
+      institutionId: params.institutionId || 'OPENFRAME_MARKETPLACE',
+      purpose: params.purpose || 'Course Enrollment Fee',
+      amountInr: Math.max(1, Math.round(Number(params.amountInr) || 0)),
       currency: 'INR',
       method: params.method || 'UPI',
       gateway: 'Razorpay',
@@ -359,72 +333,55 @@ export const standaloneMockService = {
       verifiedServerSide: true,
       verifiedAt,
       createdAt: verifiedAt,
-      notes: matchedOrder?.notes,
     };
 
-    const payments = readJson<StandalonePaymentRecord[]>(KEYS.PAYMENTS, []);
-    payments.unshift(record);
-    writeJson(KEYS.PAYMENTS, payments.slice(0, 300));
-
-    return {
-      verified: true,
-      orderId: record.orderId,
-      paymentId: record.paymentId,
-      signature,
-      verifiedAt,
-      enrollmentVerificationToken: `tok_local_${randomToken(20)}`,
-      paymentRecord: record,
-    };
-  },
-
-  completeStandaloneRazorpayPayment(params: {
-    amountInr: number;
-    userId?: string;
-    studentName?: string;
-    studentEmail?: string;
-    courseId?: string;
-    courseTitle?: string;
-    institutionId?: string;
-    purpose?: string;
-    method?: 'UPI' | 'Card' | 'NetBanking' | 'Wallet';
-    notes?: Record<string, unknown>;
-  }) {
-    const { order } = this.createMockRazorpayOrder({
-      amountInr: params.amountInr,
-      courseId: params.courseId,
-      institutionId: params.institutionId,
-      purpose: params.purpose,
-      notes: params.notes,
-    });
-    return this.verifyMockRazorpayPayment({
-      razorpay_order_id: order.id,
-      userId: params.userId,
-      studentName: params.studentName,
-      studentEmail: params.studentEmail,
-      courseId: params.courseId,
-      courseTitle: params.courseTitle,
-      institutionId: params.institutionId,
-      purpose: params.purpose,
-      amountInr: params.amountInr,
-      method: params.method,
-    });
+    const existing = this.getPayments();
+    const deduped = existing.filter((p) => p.paymentId !== paymentId);
+    deduped.unshift(record);
+    writeJson(KEYS.PAYMENTS, deduped.slice(0, 300));
+    return record;
   },
 
   getPayments(userId?: string): StandalonePaymentRecord[] {
-    const list = readJson<StandalonePaymentRecord[]>(KEYS.PAYMENTS, []);
-    if (!userId) return list;
-    return list.filter((p) => p.userId === userId);
+    const rawList = readJson<StandalonePaymentRecord[]>(KEYS.PAYMENTS, []);
+    const authentic = rawList.filter(
+      (p) =>
+        p &&
+        this.isAuthenticRazorpayPaymentId(p.paymentId) &&
+        !this.isFakeRazorpayOrderId(p.orderId) &&
+        !String(p.signature || '').startsWith('sig_local_') &&
+        p.verifiedServerSide === true
+    );
+    if (authentic.length !== rawList.length) {
+      writeJson(KEYS.PAYMENTS, authentic);
+    }
+    if (!userId) return authentic;
+    return authentic.filter((p) => p.userId === userId);
   },
 
-  // --- Enrollments (localStorage) ---
+  // --- Enrollments (localStorage — strictly purged of legacy fake pay_OF entries) ---
   getEnrollments(studentId?: string): CourseEnrollment[] {
-    const list = readJson<CourseEnrollment[]>(KEYS.ENROLLMENTS, []);
-    if (!studentId) return list;
-    return list.filter((e) => e.studentId === studentId);
+    const rawList = readJson<CourseEnrollment[]>(KEYS.ENROLLMENTS, []);
+    const sanitized = rawList.filter((e) => {
+      if (!e) return false;
+      const pid = String((e as any).razorpayPaymentId || '').trim();
+      const oid = String((e as any).razorpayOrderId || '').trim();
+      if (pid && !this.isAuthenticRazorpayPaymentId(pid)) return false;
+      if (oid && this.isFakeRazorpayOrderId(oid)) return false;
+      if (e.paymentStatus === 'Paid' && (!pid || (e as any).verifiedServerSide !== true)) {
+        return false;
+      }
+      return true;
+    });
+    if (sanitized.length !== rawList.length) {
+      writeJson(KEYS.ENROLLMENTS, sanitized);
+    }
+    if (!studentId) return sanitized;
+    return sanitized.filter((e) => e.studentId === studentId);
   },
 
   saveEnrollment(enrollment: CourseEnrollment): CourseEnrollment {
-    const list = readJson<CourseEnrollment[]>(KEYS.ENROLLMENTS, []);
+    const list = this.getEnrollments();
     const idx = list.findIndex(
       (e) =>
         e.studentId === enrollment.studentId &&

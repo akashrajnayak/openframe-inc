@@ -38,6 +38,8 @@ import {
   launchLiveRazorpayPayment,
   createRazorpayPaymentLink,
   checkRazorpayPaymentLinkStatus,
+  verifyRazorpayPaymentLive,
+  isAuthenticRazorpayPaymentId,
   isRunningInEmbeddedIframe,
   type LiveRazorpayConfig,
   type HostedRazorpayPaymentLink,
@@ -193,7 +195,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
     setParentMobile(studentProfile?.parentMobile || '');
   }, [isOpen, currentUser, studentProfile, lmsUser, activeLearnerUid]);
 
-  // Check if learner already has a verified Razorpay paid enrollment for this course
+  // Check if learner already has an authentic, Razorpay-verified paid enrollment for this course
   useEffect(() => {
     if (!isOpen || !course) {
       setAlreadyEnrolled(null);
@@ -203,7 +205,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
     setCheckingExisting(true);
     lmsService
       .getStudentEnrollments(activeLearnerUid)
-      .then((list) => {
+      .then(async (list) => {
         if (!mounted) return;
         const match =
           list.find(
@@ -211,6 +213,28 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
               e.courseId.toLowerCase() === course.id.toLowerCase() &&
               lmsService.isVerifiedPaidEnrollment(e)
           ) || null;
+        if (!match) {
+          setAlreadyEnrolled(null);
+          return;
+        }
+        // Admin Scholarships are valid without a Razorpay payment ID
+        if (match.paymentStatus === 'Scholarship') {
+          setAlreadyEnrolled(match);
+          return;
+        }
+        const pid = String((match as any).razorpayPaymentId || '').trim();
+        if (!isAuthenticRazorpayPaymentId(pid)) {
+          setAlreadyEnrolled(null);
+          return;
+        }
+        // Double-check payment authenticity directly against Razorpay API on server
+        const liveCheck = await verifyRazorpayPaymentLive(pid);
+        if (!mounted) return;
+        if (liveCheck.ok && !liveCheck.authentic) {
+          // Razorpay confirmed this payment ID does not exist or was never captured
+          setAlreadyEnrolled(null);
+          return;
+        }
         setAlreadyEnrolled(match);
       })
       .catch(() => {
@@ -818,6 +842,18 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                         <Loader2 className="w-3 h-3 animate-spin" />
                         <span>Checking Razorpay...</span>
                       </span>
+                    ) : razorpayConfig?.authFailed ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-[11px] font-bold text-rose-900">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
+                        <span>Razorpay Auth Failed (401)</span>
+                      </span>
+                    ) : razorpayConfig?.configured && razorpayConfig?.authVerified ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>
+                          Razorpay {(razorpayConfig.mode || 'live').toUpperCase()} Verified
+                        </span>
+                      </span>
                     ) : razorpayConfig?.configured ? (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
@@ -837,14 +873,77 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
                       >
                         <KeyRound className="w-3 h-3 text-emerald-300" />
-                        <span>{razorpayConfig?.configured ? 'Update Keys' : 'Insert Razorpay Keys'}</span>
+                        <span>
+                          {razorpayConfig?.authFailed
+                            ? 'Fix Razorpay Keys'
+                            : razorpayConfig?.configured
+                            ? 'Update Keys'
+                            : 'Insert Razorpay Keys'}
+                        </span>
                       </button>
                     )}
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Pay securely via UPI, Debit/Credit Card, NetBanking, or Wallets powered by Razorpay. Unlocks all lessons, quizzes, practical projects, and Admin certification review immediately after verification.
-                </p>
+                {razorpayConfig?.authFailed || (!loadingGateway && razorpayConfig && !razorpayConfig.configured) ? (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2.5">
+                    <div className="font-bold">
+                      {razorpayConfig?.authFailed
+                        ? 'Saved Razorpay API credentials were rejected by Razorpay (401 Unauthorized)'
+                        : 'Razorpay Payment Gateway Keys Required'}
+                    </div>
+                    <p className="leading-relaxed">
+                      {razorpayConfig?.authFailed ? (
+                        <>
+                          The currently saved Key ID
+                          {razorpayConfig.keyIdPrefix ? ` (${razorpayConfig.keyIdPrefix}…)` : ''} and Key Secret do not match or were regenerated in Razorpay Dashboard.
+                        </>
+                      ) : (
+                        razorpayConfig?.note ||
+                        'Configure a valid Razorpay Key ID and Key Secret to enable live course checkout.'
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {isSuperAdmin ? (
+                        <button
+                          type="button"
+                          onClick={() => setKeySetupOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>
+                            {razorpayConfig?.authFailed
+                              ? 'Fix Razorpay Keys Now'
+                              : 'Insert Razorpay Keys'}
+                          </span>
+                        </button>
+                      ) : (
+                        <>
+                          <GoogleSignInButton
+                            role="admin"
+                            variant="compact"
+                            label="Super Admin Sign In to Fix Keys"
+                            onSuccess={() => setKeySetupOpen(true)}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              navigate('/admin/razorpay');
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-300 text-rose-900 text-[11px] font-bold cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Open Admin Razorpay Setup</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Pay securely via UPI, Debit/Credit Card, NetBanking, or Wallets powered by Razorpay. Unlocks all lessons, quizzes, practical projects, and Admin certification review immediately after real server-side Razorpay verification.
+                  </p>
+                )}
               </div>
 
               {/* Optional Sign-In Sync Banner */}

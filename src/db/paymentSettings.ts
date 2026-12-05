@@ -62,20 +62,29 @@ export function invalidateRazorpayCache(): void {
   cachedCredentials = null;
 }
 
+function cleanCredentialValue(raw: unknown): string {
+  let s = String(raw || '').trim();
+  // Strip accidental surrounding quotes from Secrets / .env copy-paste
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.replace(/[\r\n]+/g, '').trim();
+}
+
 function resolveFromEnvironment(): ActiveRazorpayCredentials {
-  const envKeyId = (
+  const envKeyId = cleanCredentialValue(
     process.env.RAZORPAY_KEY_ID ||
-    process.env.RAZORPAY_API_KEY ||
-    process.env.VITE_RAZORPAY_KEY_ID ||
-    ''
-  ).trim();
-  const envKeySecret = (
+      process.env.RAZORPAY_API_KEY ||
+      process.env.VITE_RAZORPAY_KEY_ID ||
+      ''
+  );
+  const envKeySecret = cleanCredentialValue(
     process.env.RAZORPAY_KEY_SECRET ||
-    process.env.RAZORPAY_SECRET ||
-    process.env.RAZORPAY_API_SECRET ||
-    ''
-  ).trim();
-  const envWebhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+      process.env.RAZORPAY_SECRET ||
+      process.env.RAZORPAY_API_SECRET ||
+      ''
+  );
+  const envWebhookSecret = cleanCredentialValue(process.env.RAZORPAY_WEBHOOK_SECRET || '');
 
   if (envKeyId && envKeySecret) {
     return {
@@ -165,9 +174,9 @@ export async function saveRazorpayGatewaySettings(
   input: SaveRazorpaySettingsInput
 ): Promise<ActiveRazorpayCredentials> {
   const now = new Date();
-  const cleanKeyId = input.keyId.trim();
-  const cleanKeySecret = input.keySecret.trim();
-  const cleanWebhookSecret = (input.webhookSecret || '').trim();
+  const cleanKeyId = cleanCredentialValue(input.keyId);
+  const cleanKeySecret = cleanCredentialValue(input.keySecret);
+  const cleanWebhookSecret = cleanCredentialValue(input.webhookSecret || '');
   const resolvedMode = inferRazorpayMode(cleanKeyId, input.mode);
 
   memoryFallbackRecord = {

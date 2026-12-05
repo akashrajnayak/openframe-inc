@@ -47,6 +47,8 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
+  const [serverAuthFailed, setServerAuthFailed] = useState(false);
+  const [failedKeyPrefix, setFailedKeyPrefix] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   useEffect(() => {
@@ -57,11 +59,17 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
     setKeySecret('');
     setSavedSuccess(false);
     setLoading(false);
+    setServerAuthFailed(false);
+    setFailedKeyPrefix(null);
 
     fetch('/api/payments/razorpay/config')
       .then((r) => r.json())
       .then((data) => {
-        if (data?.configured && typeof data?.keyId === 'string') {
+        if (data?.authFailed) {
+          setServerAuthFailed(true);
+          setFailedKeyPrefix(typeof data?.keyIdPrefix === 'string' ? data.keyIdPrefix : null);
+          setActiveKeyId(null);
+        } else if (data?.configured && typeof data?.keyId === 'string') {
           setActiveKeyId(data.keyId);
         } else {
           setActiveKeyId(null);
@@ -190,19 +198,22 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
         throw new Error(data.error || 'Failed to link Razorpay credentials to checkout server.');
       }
 
-      // 2. Mirror to Firestore when signed in via Firebase Super Admin
+      // 2. Mirror non-secret metadata only to Firestore when signed in via Firebase Super Admin (secret stays server-side)
       if (currentUser) {
         try {
-          await setDoc(doc(db, 'payment_settings', 'razorpay'), {
-            provider: 'razorpay',
-            keyId: cleanId,
-            keySecret: cleanSecret,
-            mode: resolvedMode,
-            enabled: true,
-            updatedByUid: currentUser.uid,
-            updatedByEmail: currentUser.email || 'superadmin@openframeitsolutions.com',
-            updatedAt: nowIso,
-          });
+          await setDoc(
+            doc(db, 'payment_settings', 'razorpay'),
+            {
+              provider: 'razorpay',
+              keyId: cleanId,
+              mode: resolvedMode,
+              enabled: true,
+              updatedByUid: currentUser.uid,
+              updatedByEmail: currentUser.email || 'superadmin@openframeitsolutions.com',
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
         } catch {
           // Live checkout server is already active
         }
@@ -273,7 +284,12 @@ export const RazorpayKeyPromptModal: React.FC<RazorpayKeyPromptModalProps> = ({
                 </div>
                 {activeKeyId && (
                   <div className="text-[11px] font-mono text-emerald-800 font-semibold">
-                    Currently active: {activeKeyId}
+                    Currently active &amp; verified: {activeKeyId}
+                  </div>
+                )}
+                {serverAuthFailed && (
+                  <div className="text-[11px] text-rose-700 font-semibold">
+                    Saved key{failedKeyPrefix ? ` (${failedKeyPrefix}…)` : ''} was rejected by Razorpay (401). Paste a fresh matching Key ID &amp; Key Secret below.
                   </div>
                 )}
               </div>

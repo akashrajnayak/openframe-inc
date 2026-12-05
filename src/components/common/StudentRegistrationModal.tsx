@@ -42,6 +42,7 @@ import {
   type LiveRazorpayConfig,
   type HostedRazorpayPaymentLink,
 } from '../../services/razorpayCheckoutService';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { RazorpayKeyPromptModal } from './RazorpayKeyPromptModal';
 import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 
@@ -693,6 +694,18 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                         <Loader2 className="w-3 h-3 animate-spin" />
                         <span>Checking Razorpay...</span>
                       </span>
+                    ) : razorpayConfig?.authFailed ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-[11px] font-bold text-rose-900">
+                        <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
+                        <span>Razorpay Auth Failed (401)</span>
+                      </span>
+                    ) : razorpayConfig?.configured && razorpayConfig?.authVerified ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>
+                          Razorpay {(razorpayConfig.mode || 'live').toUpperCase()} Verified
+                        </span>
+                      </span>
                     ) : razorpayConfig?.configured ? (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-[11px] font-bold text-emerald-900">
                         <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
@@ -712,11 +725,71 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
                       >
                         <KeyRound className="w-3 h-3 text-emerald-300" />
-                        <span>{razorpayConfig?.configured ? 'Update Keys' : 'Insert Keys'}</span>
+                        <span>
+                          {razorpayConfig?.authFailed
+                            ? 'Fix Razorpay Keys'
+                            : razorpayConfig?.configured
+                            ? 'Update Keys'
+                            : 'Insert Keys'}
+                        </span>
                       </button>
                     )}
                   </div>
                 </div>
+                {(razorpayConfig?.authFailed || (!loadingGateway && razorpayConfig && !razorpayConfig.configured)) && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-900 space-y-2">
+                    <div className="font-bold">
+                      {razorpayConfig?.authFailed
+                        ? 'Saved Razorpay API keys failed authentication (401 Unauthorized)'
+                        : 'Razorpay Payment Gateway Keys Required'}
+                    </div>
+                    <p className="leading-relaxed">
+                      {razorpayConfig?.authFailed ? (
+                        <>
+                          The saved Key ID
+                          {razorpayConfig.keyIdPrefix ? ` (${razorpayConfig.keyIdPrefix}…)` : ''} and Key Secret do not match or were regenerated in Razorpay Dashboard.
+                        </>
+                      ) : (
+                        razorpayConfig?.note ||
+                        'Configure a valid Razorpay Key ID and Key Secret to enable live course checkout.'
+                      )}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {isSuperAdmin ? (
+                        <button
+                          type="button"
+                          onClick={() => setKeySetupOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>
+                            {razorpayConfig?.authFailed ? 'Fix Razorpay Keys Now' : 'Insert Razorpay Keys'}
+                          </span>
+                        </button>
+                      ) : (
+                        <>
+                          <GoogleSignInButton
+                            role="admin"
+                            variant="compact"
+                            label="Super Admin Sign In to Fix Keys"
+                            onSuccess={() => setKeySetupOpen(true)}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              navigate('/admin/razorpay');
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-rose-100/60 border border-rose-300 text-rose-900 text-[11px] font-bold cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            <span>Open Admin Razorpay Setup</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {errorMsg && (

@@ -4590,6 +4590,89 @@ Allowed Categories: ${catChoices.join(', ')}`,
   // SUPER ADMIN PAYMENT GATEWAY SETTINGS (RAZORPAY LINKING & TESTING)
   // ------------------------------------------------------------------
   const RAZORPAY_KEY_ID_PATTERN = /^rzp_(live|test)_[a-zA-Z0-9]+$/;
+  const AUTHENTIC_RZP_PAYMENT_ID_PATTERN = /^pay_[A-Za-z0-9]{14}$/;
+  const FAKE_RZP_ID_PREFIX_PATTERN = /^(pay|order|plink)_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i;
+
+  const isAuthenticRazorpayPaymentIdServer = (raw: unknown): boolean => {
+    const id = String(raw || '').trim();
+    if (!AUTHENTIC_RZP_PAYMENT_ID_PATTERN.test(id)) return false;
+    if (FAKE_RZP_ID_PREFIX_PATTERN.test(id)) return false;
+    return true;
+  };
+
+  let razorpayHealthCache: {
+    keyFingerprint: string;
+    checkedAt: number;
+    authVerified: boolean;
+    authFailed: boolean;
+    error: string;
+  } | null = null;
+
+  const invalidateRazorpayHealthCache = () => {
+    razorpayHealthCache = null;
+  };
+
+  const checkRazorpayCredentialsLiveHealth = async (
+    creds: Awaited<ReturnType<typeof getActiveRazorpayCredentials>>
+  ): Promise<{ authVerified: boolean; authFailed: boolean; error: string }> => {
+    if (!creds.configured || !creds.keyId || !creds.keySecret) {
+      return { authVerified: false, authFailed: false, error: '' };
+    }
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${creds.keyId}:${creds.keySecret}`)
+      .digest('hex')
+      .slice(0, 16);
+    if (
+      razorpayHealthCache &&
+      razorpayHealthCache.keyFingerprint === fingerprint &&
+      Date.now() - razorpayHealthCache.checkedAt < 60_000
+    ) {
+      return {
+        authVerified: razorpayHealthCache.authVerified,
+        authFailed: razorpayHealthCache.authFailed,
+        error: razorpayHealthCache.error,
+      };
+    }
+
+    try {
+      const authBasic = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+      const rzpResp = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+        method: 'GET',
+        headers: { Authorization: `Basic ${authBasic}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (rzpResp.ok) {
+        razorpayHealthCache = {
+          keyFingerprint: fingerprint,
+          checkedAt: Date.now(),
+          authVerified: true,
+          authFailed: false,
+          error: '',
+        };
+        return { authVerified: true, authFailed: false, error: '' };
+      }
+      const isAuthErr = rzpResp.status === 401;
+      const errBody = await rzpResp.json().catch(() => ({}));
+      const errMsg = isAuthErr
+        ? 'Razorpay rejected the saved Key ID / Key Secret (401 Authentication failed). Super Admin must update valid keys from Razorpay Dashboard.'
+        : errBody?.error?.description || `Razorpay API returned HTTP ${rzpResp.status}.`;
+      razorpayHealthCache = {
+        keyFingerprint: fingerprint,
+        checkedAt: Date.now(),
+        authVerified: false,
+        authFailed: isAuthErr,
+        error: errMsg,
+      };
+      return { authVerified: false, authFailed: isAuthErr, error: errMsg };
+    } catch (err: any) {
+      return {
+        authVerified: false,
+        authFailed: false,
+        error: err?.message || 'Unable to reach Razorpay API.',
+      };
+    }
+  };
 
   const serializeAdminPaymentSettings = (creds: Awaited<ReturnType<typeof getActiveRazorpayCredentials>>) => ({
     configured: creds.configured,
@@ -4635,9 +4718,17 @@ Allowed Categories: ${catChoices.join(', ')}`,
       return res.status(authCheck.status).json({ ok: false, error: authCheck.error });
     }
     const creds = await getActiveRazorpayCredentials();
+    const health = creds.configured
+      ? await checkRazorpayCredentialsLiveHealth(creds)
+      : { authVerified: false, authFailed: false, error: '' };
     return res.json({
       ok: true,
-      settings: serializeAdminPaymentSettings(creds),
+      settings: {
+        ...serializeAdminPaymentSettings(creds),
+        authVerified: health.authVerified,
+        authFailed: health.authFailed,
+        healthError: health.error || null,
+      },
     });
   });
 
@@ -4678,6 +4769,29 @@ Allowed Categories: ${catChoices.join(', ')}`,
     }
 
     const resolvedMode = inferRazorpayMode(cleanKeyId, mode === 'test' ? 'test' : 'live');
+    let verifiedLiveOnSave = false;
+    if (enabled !== false) {
+      try {
+        const authBasic = Buffer.from(`${cleanKeyId}:${cleanKeySecret}`).toString('base64');
+        const verifyResp = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authBasic}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (verifyResp.status === 401) {
+          return res.status(422).json({
+            ok: false,
+            authFailed: true,
+            error:
+              'Razorpay rejected these API keys (401 Authentication failed). Please copy both the matching Key ID and Key Secret from Razorpay Dashboard → Account & Settings → API Keys.',
+          });
+        }
+        verifiedLiveOnSave = verifyResp.ok;
+      } catch {
+        // Allow saving if Razorpay is transiently unreachable over network; health check will re-verify
+      }
+    }
+
     try {
       const saved = await saveRazorpayGatewaySettings({
         keyId: cleanKeyId,
@@ -4688,9 +4802,15 @@ Allowed Categories: ${catChoices.join(', ')}`,
         updatedByUid: authCheck.uid,
         updatedByEmail: authCheck.email,
       });
+      invalidateRazorpayHealthCache();
       return res.json({
         ok: true,
-        settings: serializeAdminPaymentSettings(saved),
+        settings: {
+          ...serializeAdminPaymentSettings(saved),
+          authVerified: verifiedLiveOnSave,
+          authFailed: false,
+          healthError: null,
+        },
       });
     } catch (err: any) {
       return res.status(500).json({
@@ -4707,6 +4827,7 @@ Allowed Categories: ${catChoices.join(', ')}`,
     }
     try {
       const fallback = await clearRazorpayGatewaySettings();
+      invalidateRazorpayHealthCache();
       return res.json({
         ok: true,
         settings: serializeAdminPaymentSettings(fallback),
@@ -4781,9 +4902,10 @@ Allowed Categories: ${catChoices.join(', ')}`,
       }
       const errBody = await ordersResp.json().catch(() => ({}));
       const isAuthErr = ordersResp.status === 401;
-      return res.status(isAuthErr ? 401 : 502).json({
+      return res.status(isAuthErr ? 422 : 502).json({
         ok: false,
         verified: false,
+        authFailed: isAuthErr,
         ordersApiOk: false,
         paymentLinksApiOk,
         mode: testMode,
@@ -4807,14 +4929,25 @@ Allowed Categories: ${catChoices.join(', ')}`,
   // ------------------------------------------------------------------
   app.get('/api/payments/razorpay/config', async (_req, res) => {
     const creds = await getActiveRazorpayCredentials();
+    const health = creds.configured
+      ? await checkRazorpayCredentialsLiveHealth(creds)
+      : { authVerified: false, authFailed: false, error: '' };
+    const effectiveConfigured = Boolean(creds.configured && !health.authFailed);
+
     return res.json({
       ok: true,
       gateway: 'razorpay',
-      configured: creds.configured,
-      keyId: creds.configured ? creds.keyId : null,
+      configured: effectiveConfigured,
+      hasSavedKeys: creds.configured,
+      authVerified: health.authVerified,
+      authFailed: health.authFailed,
+      keyId: effectiveConfigured ? creds.keyId : null,
+      keyIdPrefix: creds.keyId ? creds.keyId.slice(0, 14) : null,
       mode: creds.mode,
       currency: 'INR',
-      note: creds.configured
+      note: health.authFailed
+        ? health.error
+        : effectiveConfigured
         ? `Razorpay ${creds.mode.toUpperCase()} server-side verification active.`
         : creds.source === 'super_admin_disabled'
         ? 'Razorpay online checkout is currently paused by Super Admin.'
@@ -4967,6 +5100,89 @@ Allowed Categories: ${catChoices.join(', ')}`,
     }
   });
 
+  app.get('/api/payments/razorpay/payment/:paymentId', async (req, res) => {
+    const paymentId = String(req.params.paymentId || '').trim();
+    if (!isAuthenticRazorpayPaymentIdServer(paymentId)) {
+      return res.json({
+        ok: true,
+        authentic: false,
+        paid: false,
+        paymentId,
+        reason: 'Invalid or non-Razorpay payment ID format.',
+      });
+    }
+
+    const creds = await getActiveRazorpayCredentials();
+    if (!creds.configured || !creds.keyId || !creds.keySecret) {
+      return res.status(503).json({
+        ok: false,
+        authentic: false,
+        paid: false,
+        error: 'Razorpay credentials are not configured on the server.',
+      });
+    }
+
+    try {
+      const authBasic = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
+      const rzpResp = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authBasic}` },
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      if (rzpResp.status === 401) {
+        return res.status(401).json({
+          ok: false,
+          authentic: false,
+          paid: false,
+          authFailed: true,
+          error: 'Razorpay API authentication failed (401). Update valid Razorpay keys.',
+        });
+      }
+      if (rzpResp.status === 400 || rzpResp.status === 404) {
+        return res.json({
+          ok: true,
+          authentic: false,
+          paid: false,
+          paymentId,
+          reason: 'Payment ID does not exist in Razorpay.',
+        });
+      }
+      const data: any = await rzpResp.json().catch(() => null);
+      if (!rzpResp.ok || !data?.id) {
+        return res.status(rzpResp.status || 502).json({
+          ok: false,
+          authentic: false,
+          paid: false,
+          error: data?.error?.description || 'Unable to verify payment with Razorpay.',
+        });
+      }
+
+      const status = String(data.status || '').toLowerCase();
+      const isPaid = status === 'captured' || status === 'authorized';
+      return res.json({
+        ok: true,
+        authentic: isPaid,
+        paid: isPaid,
+        status,
+        paymentId: String(data.id),
+        orderId: data.order_id ? String(data.order_id) : null,
+        amountInr: typeof data.amount === 'number' ? Math.round(data.amount / 100) : 0,
+        currency: String(data.currency || 'INR'),
+        method: data.method ? String(data.method) : null,
+      });
+    } catch (err: any) {
+      return res.status(502).json({
+        ok: false,
+        authentic: false,
+        paid: false,
+        error: err?.message || 'Unable to contact Razorpay API.',
+      });
+    }
+  });
+
   app.post('/api/payments/razorpay/verify', async (req, res) => {
     const authHeader = String(req.headers.authorization || '').trim();
     let caller = null as VerifiedFirebaseUser | null;
@@ -4982,9 +5198,18 @@ Allowed Categories: ${catChoices.join(', ')}`,
       });
     }
 
+    const cleanOrderId = String(razorpay_order_id).trim();
+    const cleanPaymentId = String(razorpay_payment_id).trim();
+    if (!isAuthenticRazorpayPaymentIdServer(cleanPaymentId) || FAKE_RZP_ID_PREFIX_PATTERN.test(cleanOrderId)) {
+      return res.status(400).json({
+        verified: false,
+        error: 'Invalid Razorpay order or payment ID format.',
+      });
+    }
+
     const creds = await getActiveRazorpayCredentials();
     const keySecret = creds.keySecret;
-    if (!creds.configured || !keySecret) {
+    if (!creds.configured || !creds.keyId || !keySecret) {
       return res.status(503).json({
         verified: false,
         error: 'Razorpay Key Secret is not configured on the server.',
@@ -4993,7 +5218,7 @@ Allowed Categories: ${catChoices.join(', ')}`,
 
     const expectedHex = crypto
       .createHmac('sha256', keySecret)
-      .update(`${String(razorpay_order_id)}|${String(razorpay_payment_id)}`)
+      .update(`${cleanOrderId}|${cleanPaymentId}`)
       .digest('hex');
 
     const providedBuf = Buffer.from(String(razorpay_signature).toLowerCase(), 'utf8');
@@ -5009,9 +5234,41 @@ Allowed Categories: ${catChoices.join(', ')}`,
       });
     }
 
+    // Cross-verify the payment status directly with Razorpay Payments API
+    try {
+      const authBasic = Buffer.from(`${creds.keyId}:${keySecret}`).toString('base64');
+      const rzpPayResp = await fetch(
+        `https://api.razorpay.com/v1/payments/${encodeURIComponent(cleanPaymentId)}`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Basic ${authBasic}` },
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const rzpPayData: any = await rzpPayResp.json().catch(() => null);
+      const payStatus = String(rzpPayData?.status || '').toLowerCase();
+      if (!rzpPayResp.ok || !rzpPayData?.id || (payStatus !== 'captured' && payStatus !== 'authorized')) {
+        return res.status(400).json({
+          verified: false,
+          error: `Razorpay payment is not captured/authorized (status: ${payStatus || rzpPayResp.status}).`,
+        });
+      }
+      if (rzpPayData.order_id && String(rzpPayData.order_id) !== cleanOrderId) {
+        return res.status(400).json({
+          verified: false,
+          error: 'Razorpay payment order ID mismatch.',
+        });
+      }
+    } catch (err: any) {
+      return res.status(502).json({
+        verified: false,
+        error: err?.message || 'Unable to confirm payment status with Razorpay API.',
+      });
+    }
+
     const verifiedAt = new Date().toISOString();
     const effectiveUid = caller?.uid || (typeof userId === 'string' && userId.trim() ? userId.trim().slice(0, 128) : 'guest_learner');
-    const tokenPayload = `${String(razorpay_order_id)}|${String(razorpay_payment_id)}|${effectiveUid}|${verifiedAt}`;
+    const tokenPayload = `${cleanOrderId}|${cleanPaymentId}|${effectiveUid}|${verifiedAt}`;
     const enrollmentVerificationToken = crypto
       .createHmac('sha256', keySecret)
       .update(tokenPayload)
@@ -5019,8 +5276,8 @@ Allowed Categories: ${catChoices.join(', ')}`,
 
     return res.json({
       verified: true,
-      orderId: String(razorpay_order_id),
-      paymentId: String(razorpay_payment_id),
+      orderId: cleanOrderId,
+      paymentId: cleanPaymentId,
       verifiedByUid: effectiveUid,
       verifiedAt,
       enrollmentVerificationToken,
@@ -5186,14 +5443,21 @@ Allowed Categories: ${catChoices.join(', ')}`,
       const isPaid = String(data.status || '').toLowerCase() === 'paid';
       const paymentsList = Array.isArray(data.payments) ? data.payments : [];
       const capturedPayment =
-        paymentsList.find((p: any) => p?.status === 'captured' || p?.payment_id) || paymentsList[0] || null;
-      const paymentId = String(capturedPayment?.payment_id || (isPaid ? `pay_${linkId.replace(/^plink_/, '')}` : ''));
+        paymentsList.find(
+          (p: any) =>
+            (p?.status === 'captured' || p?.status === 'authorized') &&
+            isAuthenticRazorpayPaymentIdServer(p?.payment_id)
+        ) ||
+        paymentsList.find((p: any) => isAuthenticRazorpayPaymentIdServer(p?.payment_id)) ||
+        null;
+      const paymentId = capturedPayment?.payment_id ? String(capturedPayment.payment_id) : '';
+      const confirmedPaid = Boolean(isPaid && isAuthenticRazorpayPaymentIdServer(paymentId));
       const orderId = String(data.order_id || linkId);
       const verifiedAt = new Date().toISOString();
       const authHeader = String(req.headers.authorization || '').trim();
       const caller = authHeader ? await verifyFirebaseBearerToken(req).catch(() => null) : null;
       const effectiveUid = caller?.uid || String(data?.notes?.requestedByUid || 'guest_learner');
-      const enrollmentVerificationToken = isPaid
+      const enrollmentVerificationToken = confirmedPaid
         ? crypto
             .createHmac('sha256', creds.keySecret)
             .update(`${orderId}|${paymentId}|${effectiveUid}|${verifiedAt}`)
@@ -5202,14 +5466,14 @@ Allowed Categories: ${catChoices.join(', ')}`,
 
       return res.json({
         ok: true,
-        paid: isPaid,
+        paid: confirmedPaid,
         status: String(data.status || 'created'),
         paymentLinkId: String(data.id),
         shortUrl: String(data.short_url || ''),
         orderId,
-        paymentId: isPaid ? paymentId : null,
+        paymentId: confirmedPaid ? paymentId : null,
         amountPaidInr: typeof data.amount_paid === 'number' ? Math.round(data.amount_paid / 100) : 0,
-        verifiedAt: isPaid ? verifiedAt : null,
+        verifiedAt: confirmedPaid ? verifiedAt : null,
         enrollmentVerificationToken,
       });
     } catch (err: any) {

@@ -47,6 +47,9 @@ interface FirestorePaymentSettingsDoc {
 interface ServerGatewayStatus {
   configured: boolean;
   enabled: boolean;
+  authVerified?: boolean;
+  authFailed?: boolean;
+  healthError?: string | null;
   keyId: string | null;
   hasSecret: boolean;
   secretPreview: string;
@@ -291,27 +294,25 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
           : null
       );
 
-      // 2. Mirror to Firestore when signed in via Firebase Super Admin (non-blocking)
+      // 2. Mirror non-secret metadata only to Firestore when signed in via Firebase Super Admin (secret stays strictly server-side)
       let firestoreSynced = false;
-      if (cleanKeySecret && currentUser) {
-        const firestorePayload: FirestorePaymentSettingsDoc = {
-          provider: 'razorpay',
+      if (currentUser) {
+        const firestoreMeta = {
+          provider: 'razorpay' as const,
           keyId: cleanKeyId,
-          keySecret: cleanKeySecret,
           mode: resolvedMode,
           enabled,
           updatedByUid: currentUser.uid,
           updatedByEmail: currentUser.email || 'superadmin@openframeitsolutions.com',
           updatedAt: nowIso,
-          ...(cleanWebhookSecret ? { webhookSecret: cleanWebhookSecret } : {}),
         };
         try {
-          await setDoc(doc(db, 'payment_settings', 'razorpay'), firestorePayload);
+          await setDoc(doc(db, 'payment_settings', 'razorpay'), firestoreMeta, { merge: true });
           firestoreSynced = true;
           setFirestoreRecordMeta({
             exists: true,
             updatedAt: nowIso,
-            updatedByEmail: firestorePayload.updatedByEmail,
+            updatedByEmail: firestoreMeta.updatedByEmail,
           });
         } catch {
           // Server-side Razorpay settings are already live even if Firestore mirror skipped
@@ -467,7 +468,9 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
     );
   }
 
-  const isLinkedLive = Boolean(serverStatus?.configured && serverStatus?.enabled);
+  const isLinkedLive = Boolean(
+    serverStatus?.configured && serverStatus?.enabled && !serverStatus?.authFailed
+  );
 
   return (
     <div className="space-y-6 max-w-4xl">
@@ -529,11 +532,18 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
               Checkout Link Status
             </div>
             <div className="mt-1.5 flex items-center gap-2">
-              {isLinkedLive ? (
+              {serverStatus?.authFailed ? (
+                <>
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span className="text-xs font-bold text-rose-700">
+                    Auth Failed (401) — Update Keys
+                  </span>
+                </>
+              ) : isLinkedLive ? (
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span className="text-xs font-bold text-emerald-700">
-                    Active &amp; Linked ({(serverStatus?.mode || mode).toUpperCase()})
+                    Active &amp; Verified ({(serverStatus?.mode || mode).toUpperCase()})
                   </span>
                 </>
               ) : serverStatus?.source === 'super_admin_disabled' ? (
@@ -586,6 +596,24 @@ export const PaymentSettings: React.FC<PaymentSettingsProps> = ({
             )}
           </div>
         </div>
+
+        {serverStatus?.authFailed && (
+          <div className="mt-5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3.5 text-xs text-rose-900 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-bold">
+                Razorpay Rejected the Current API Credentials (401 Authentication Failed)
+              </div>
+              <p className="leading-relaxed">
+                {serverStatus.healthError ||
+                  'The currently active Razorpay Key ID and Key Secret do not match or were regenerated.'}{' '}
+                Paste a matching <strong>Key ID</strong> and <strong>Key Secret</strong> from{' '}
+                <strong>Razorpay Dashboard → Account &amp; Settings → API Keys</strong> below and click{' '}
+                <strong>Save &amp; Link Razorpay</strong>.
+              </p>
+            </div>
+          </div>
+        )}
 
         {loadError && (
           <div className="mt-5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-start gap-2.5">

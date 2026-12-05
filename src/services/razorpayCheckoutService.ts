@@ -14,10 +14,41 @@ declare global {
 export interface LiveRazorpayConfig {
   ok: boolean;
   configured: boolean;
+  hasSavedKeys?: boolean;
+  authVerified?: boolean;
+  authFailed?: boolean;
   keyId: string | null;
+  keyIdPrefix?: string | null;
+  mode?: 'live' | 'test';
   currency: string;
   note: string;
   backendReachable: boolean;
+}
+
+export interface LiveRazorpayPaymentLookup {
+  ok: boolean;
+  authentic: boolean;
+  paid: boolean;
+  status?: string;
+  paymentId?: string;
+  orderId?: string | null;
+  amountInr?: number;
+  reason?: string;
+  authFailed?: boolean;
+  error?: string;
+}
+
+export function isAuthenticRazorpayPaymentId(raw: unknown): boolean {
+  const id = String(raw || '').trim();
+  if (!/^pay_[A-Za-z0-9]{14}$/.test(id)) return false;
+  if (/^pay_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i.test(id)) return false;
+  return true;
+}
+
+export function isFakeRazorpayOrderId(raw: unknown): boolean {
+  const id = String(raw || '').trim();
+  if (!id) return false;
+  return /^(order|plink)_(OF|MOCK|DEMO|LOCAL|FREE|KYC|TEST_LOCAL)/i.test(id);
 }
 
 export interface LiveRazorpayPaymentParams {
@@ -141,8 +172,13 @@ export async function fetchLiveRazorpayConfig(): Promise<LiveRazorpayConfig> {
     }
     return {
       ok: Boolean(data.ok),
-      configured: Boolean(data.configured && data.keyId),
-      keyId: data.keyId || null,
+      configured: Boolean(data.configured && data.keyId && !data.authFailed),
+      hasSavedKeys: Boolean(data.hasSavedKeys),
+      authVerified: Boolean(data.authVerified),
+      authFailed: Boolean(data.authFailed),
+      keyId: data.configured && !data.authFailed ? data.keyId || null : null,
+      keyIdPrefix: data.keyIdPrefix || null,
+      mode: data.mode === 'test' ? 'test' : 'live',
       currency: data.currency || 'INR',
       note: data.note || '',
       backendReachable: true,
@@ -151,10 +187,66 @@ export async function fetchLiveRazorpayConfig(): Promise<LiveRazorpayConfig> {
     return {
       ok: false,
       configured: false,
+      hasSavedKeys: false,
+      authVerified: false,
+      authFailed: false,
       keyId: null,
+      keyIdPrefix: null,
       currency: 'INR',
       note: 'Unable to reach Razorpay payment server.',
       backendReachable: false,
+    };
+  }
+}
+
+export async function verifyRazorpayPaymentLive(
+  paymentId: string
+): Promise<LiveRazorpayPaymentLookup> {
+  const cleanId = String(paymentId || '').trim();
+  if (!isAuthenticRazorpayPaymentId(cleanId)) {
+    return {
+      ok: true,
+      authentic: false,
+      paid: false,
+      paymentId: cleanId,
+      reason: 'Payment ID is not an authentic Razorpay payment ID.',
+    };
+  }
+  try {
+    const resp = await fetch(
+      `/api/payments/razorpay/payment/${encodeURIComponent(cleanId)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      }
+    );
+    const data = await safeParseJson(resp);
+    if (!data) {
+      return {
+        ok: false,
+        authentic: false,
+        paid: false,
+        error: `Unable to verify payment status (HTTP ${resp.status}).`,
+      };
+    }
+    return {
+      ok: Boolean(data.ok),
+      authentic: Boolean(data.authentic && data.paid),
+      paid: Boolean(data.paid),
+      status: data.status ? String(data.status) : undefined,
+      paymentId: data.paymentId ? String(data.paymentId) : cleanId,
+      orderId: data.orderId ? String(data.orderId) : null,
+      amountInr: typeof data.amountInr === 'number' ? data.amountInr : undefined,
+      reason: data.reason ? String(data.reason) : undefined,
+      authFailed: Boolean(data.authFailed),
+      error: data.error ? String(data.error) : undefined,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      authentic: false,
+      paid: false,
+      error: err?.message || 'Unable to verify payment with Razorpay.',
     };
   }
 }
@@ -332,11 +424,25 @@ export async function launchLiveRazorpayPayment(
             return;
           }
 
-          // Mirror verified receipt in localStorage for instant offline dashboard visibility
-          standaloneMockService.verifyMockRazorpayPayment({
-            razorpay_order_id: String(verifyData.orderId || response.razorpay_order_id),
-            razorpay_payment_id: String(verifyData.paymentId || response.razorpay_payment_id),
-            razorpay_signature: String(response.razorpay_signature || ''),
+          const confirmedOrderId = String(verifyData.orderId || response.razorpay_order_id || '').trim();
+          const confirmedPaymentId = String(verifyData.paymentId || response.razorpay_payment_id || '').trim();
+          const confirmedSignature = String(response.razorpay_signature || '').trim();
+
+          if (
+            !isAuthenticRazorpayPaymentId(confirmedPaymentId) ||
+            !confirmedOrderId ||
+            isFakeRazorpayOrderId(confirmedOrderId)
+          ) {
+            settled = true;
+            reject(new Error('Server returned an invalid Razorpay payment ID.'));
+            return;
+          }
+
+          // Mirror strictly verified receipt in localStorage for offline dashboard visibility
+          standaloneMockService.recordVerifiedRazorpayReceipt({
+            razorpay_order_id: confirmedOrderId,
+            razorpay_payment_id: confirmedPaymentId,
+            razorpay_signature: confirmedSignature,
             userId: params.userId,
             studentName: params.customerName,
             studentEmail: params.customerEmail,
@@ -345,14 +451,15 @@ export async function launchLiveRazorpayPayment(
             institutionId: params.institutionId,
             purpose: params.purpose,
             amountInr,
+            verifiedAt: String(verifyData.verifiedAt || new Date().toISOString()),
           });
 
           settled = true;
           resolve({
             verified: true,
-            orderId: String(verifyData.orderId || response.razorpay_order_id),
-            paymentId: String(verifyData.paymentId || response.razorpay_payment_id),
-            signature: String(response.razorpay_signature || ''),
+            orderId: confirmedOrderId,
+            paymentId: confirmedPaymentId,
+            signature: confirmedSignature,
             verifiedAt: String(verifyData.verifiedAt || new Date().toISOString()),
             enrollmentVerificationToken: verifyData.enrollmentVerificationToken,
             mode: 'live_razorpay',
