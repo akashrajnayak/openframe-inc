@@ -881,7 +881,7 @@ export const CourseDetailPage: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 text-[11px] font-mono uppercase tracking-wider text-[#123D32] font-bold">
                       <span className="inline-flex items-center space-x-1.5">
                         <ShieldCheck className="w-3.5 h-3.5 text-[#123D32]" />
-                        <span>90% OpenFrame Grant · Contact Admin Access</span>
+                        <span>90% OpenFrame Grant · Direct Admin Approval</span>
                       </span>
                       <span className="text-emerald-800">{pricing.bandLabel}</span>
                     </div>
@@ -897,7 +897,7 @@ export const CourseDetailPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 leading-relaxed pt-0.5">
-                      Request access &amp; contact OpenFrame Admin directly to unlock all structured modules, curated lectures, Quinn AI tutor, verification test (&ge;70%), and Admin certification approval.
+                      Request course access and notify OpenFrame Admin directly to unlock all structured modules, curated lectures, Quinn AI tutor, verification test (&ge;70%), and Admin certification approval.
                     </p>
                     {(course.board || course.gradeLevel) && (
                       <div className="pt-1 text-[11px] font-medium text-[#14213D]">
@@ -908,11 +908,11 @@ export const CourseDetailPage: React.FC = () => {
                 );
               })()}
 
-              {/* Contact Admin for Course Access -> Open Learning Workspace Action Buttons */}
+              {/* Request Course Access & Notify Admin -> Open Learning Workspace Action Buttons */}
               <div className="space-y-2.5 pt-1">
                 {!hasPaidEnrollment ? (
                   <>
-                    {/* Step 1: Contact Admin for Course Access */}
+                    {/* Step 1: Request Course Access & Notify Admin */}
                     <button
                       type="button"
                       onClick={() => setIsRegModalOpen(true)}
@@ -925,8 +925,8 @@ export const CourseDetailPage: React.FC = () => {
                       <GraduationCap className="w-4 h-4 text-emerald-200" />
                       <span>
                         {hasPendingAccessRequest
-                          ? 'Access Request Pending — Contact Admin / Check Status'
-                          : '1. Contact Admin for Course Access'}
+                          ? 'Access Request Pending — Check Approval Status'
+                          : '1. Request Course Access & Notify Admin'}
                       </span>
                     </button>
 

@@ -80,7 +80,7 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   onQueueUpdated,
 }) => {
   const { navigate } = useRouter();
-  const { currentUser } = useAuth();
+  const { currentUser, adminBearerToken } = useAuth();
   const [panelMode, setPanelMode] = useState<PanelMode>('access_requests');
 
   // Course Access Requests state
@@ -192,7 +192,16 @@ export const AdminCourseApprovalPanel: React.FC<AdminCourseApprovalPanelProps> =
   useEffect(() => {
     void loadAllQueues();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.uid]);
+  }, [currentUser?.uid, adminBearerToken]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      void loadAllQueues();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid, adminBearerToken]);
 
   useEffect(() => {
     marketplaceService

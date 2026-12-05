@@ -262,7 +262,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md transition-all flex items-center space-x-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <GraduationCap className="w-3.5 h-3.5" />
-                    <span>Contact Admin for Course Access</span>
+                    <span>Request Course Access &amp; Notify Admin</span>
                   </button>
                 </div>
               </div>
@@ -299,7 +299,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="font-semibold text-white text-xs">90% OpenFrame Grant · Admin-Verified WhatsApp Course Access (₹300–₹2,500)</div>
                   <div className="text-[11px] text-blue-300">
-                    Contact Admin to verify and receive your personal single-use WhatsApp link unlocking structured modules, verification quiz (&ge;70%), practical projects, and certification.
+                    Request course access to notify Admin directly and receive your personal course link unlocking structured modules, verification quiz (&ge;70%), practical projects, and certification.
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

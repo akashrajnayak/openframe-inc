@@ -15,6 +15,7 @@ import {
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import { auth, db, handleFirestoreError, OperationType, uploadDocumentToStorage, stripUndefinedDeep } from './firebase';
+import { getActiveAdminBearerToken } from '../context/AuthContext';
 import { standaloneMockService, standaloneApiFetch } from './standaloneMockService';
 import { buildCourseAccessUrl } from '../utils/adminContact';
 import {
@@ -453,6 +454,23 @@ export class LmsService {
 
     let remote: CourseEnrollment[] = [];
     const cleanEmail = (studentEmail || '').trim();
+
+    // Always check server-backed course access status (covers both guest & signed-in approvals)
+    try {
+      const params = new URLSearchParams();
+      if (studentUid) params.set('studentId', studentUid);
+      if (cleanEmail) params.set('email', cleanEmail);
+      const statusRes = await fetch(`/api/course-access/status?${params.toString()}`);
+      if (statusRes.ok) {
+        const statusData = await statusRes.json().catch(() => null);
+        if (statusData?.ok && Array.isArray(statusData.enrollments)) {
+          remote = [...(statusData.enrollments as CourseEnrollment[]), ...remote];
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+
     if (!studentUid.startsWith('local_learner_')) {
       try {
         const queriesToRun = [
@@ -756,7 +774,34 @@ export class LmsService {
       }), { merge: true }).catch(() => {});
     }
 
-    // ALWAYS write to Firestore course_enrollments & notifications for BOTH signed-in AND guest learners
+    // ALWAYS persist to the Express backend server API so Admin Dashboard receives every
+    // student course access request immediately across devices and for both Google & Username/Password Admin logins
+    try {
+      const serverPayload: Record<string, any> = { ...enrollment };
+      delete serverPayload.adminApprovedBy;
+      delete serverPayload.adminApprovedAt;
+      delete serverPayload.adminReviewNote;
+      delete serverPayload.accessLinkToken;
+      delete serverPayload.accessLinkStatus;
+      delete serverPayload.accessLinkCreatedAt;
+      delete serverPayload.accessLinkRedeemedAt;
+      delete serverPayload.verifiedServerSide;
+      const serverRes = await fetch('/api/course-access/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(serverPayload),
+      });
+      if (serverRes.ok) {
+        const serverData = await serverRes.json().catch(() => null);
+        if (serverData?.alreadyApproved && serverData?.enrollment) {
+          return { enrollment: serverData.enrollment as CourseEnrollment, alreadyApproved: true };
+        }
+      }
+    } catch (err) {
+      console.warn('Server course access request sync warning:', err);
+    }
+
+    // ALSO write to Firestore course_enrollments & notifications for BOTH signed-in AND guest learners
     // so Admin Dashboard receives every course access request live in real time.
     try {
       const studentSafePayload: Record<string, any> = { ...enrollment };
@@ -848,6 +893,28 @@ export class LmsService {
     return { enrollment, alreadyApproved: false };
   }
 
+  private async getAdminApiAuthHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const bearer = getActiveAdminBearerToken();
+    if (bearer) {
+      headers['Authorization'] = `Bearer ${bearer}`;
+    }
+    if (auth.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (idToken) {
+          headers['X-Firebase-Id-Token'] = idToken;
+          if (!headers['Authorization']) {
+            headers['Authorization'] = `Bearer ${idToken}`;
+          }
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+    return headers;
+  }
+
   async getCourseAccessRequests(): Promise<{
     pending: CourseEnrollment[];
     approved: CourseEnrollment[];
@@ -858,11 +925,42 @@ export class LmsService {
     const putRecord = (en: CourseEnrollment) => {
       if (!en || !en.courseId) return;
       const dedupeKey = en.id || `${en.studentId}_${en.courseId}`.toLowerCase();
-      if (!byKey.has(dedupeKey)) {
+      const prev = byKey.get(dedupeKey);
+      if (!prev) {
         byKey.set(dedupeKey, en);
+        return;
+      }
+      // Prefer Approved/Rejected over Pending, or newer updatedAt timestamp
+      const prevFinal = this.isVerifiedPaidEnrollment(prev) || prev.status === 'Rejected';
+      const nextFinal = this.isVerifiedPaidEnrollment(en) || en.status === 'Rejected';
+      if (nextFinal && !prevFinal) {
+        byKey.set(dedupeKey, en);
+      } else if (prevFinal === nextFinal) {
+        const prevTs = String(prev.updatedAt || prev.accessRequestedAt || prev.enrolledAt || '');
+        const nextTs = String(en.updatedAt || en.accessRequestedAt || en.enrolledAt || '');
+        if (nextTs > prevTs) {
+          byKey.set(dedupeKey, en);
+        }
       }
     };
 
+    // 1. Server-backed course access requests (works for BOTH Username/Password AND Google Super Admin sessions)
+    try {
+      const headers = await this.getAdminApiAuthHeaders();
+      if (headers['Authorization'] || headers['X-Firebase-Id-Token']) {
+        const res = await fetch('/api/admin/course-access/requests', { headers });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.ok && Array.isArray(data.enrollments)) {
+            (data.enrollments as CourseEnrollment[]).forEach((en) => putRecord(en));
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Unable to read course access requests from server:', err);
+    }
+
+    // 2. Firestore course_enrollments (live cloud database when signed in via Google)
     try {
       const snap = await getDocs(query(collection(db, 'course_enrollments'), limit(500)));
       snap.docs.forEach((d) => putRecord({ id: d.id, ...(d.data() as any) } as CourseEnrollment));
@@ -993,15 +1091,37 @@ export class LmsService {
   }
 
   async getCourseAccessLinks(): Promise<CourseAccessLink[]> {
+    const byToken = new Map<string, CourseAccessLink>();
+    try {
+      const headers = await this.getAdminApiAuthHeaders();
+      if (headers['Authorization'] || headers['X-Firebase-Id-Token']) {
+        const res = await fetch('/api/admin/course-access/requests', { headers });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.ok && Array.isArray(data.accessLinks)) {
+            (data.accessLinks as CourseAccessLink[]).forEach((lnk) => {
+              if (lnk?.tokenId) byToken.set(lnk.tokenId, lnk);
+            });
+          }
+        }
+      }
+    } catch {
+      // non-blocking
+    }
     try {
       const snap = await getDocs(query(collection(db, 'course_access_links'), limit(300)));
-      return snap.docs
-        .map((d) => ({ tokenId: d.id, ...(d.data() as any) } as CourseAccessLink))
-        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      snap.docs.forEach((d) => {
+        const lnk = { tokenId: d.id, ...(d.data() as any) } as CourseAccessLink;
+        if (lnk?.tokenId && !byToken.has(lnk.tokenId)) {
+          byToken.set(lnk.tokenId, lnk);
+        }
+      });
     } catch (err) {
       console.warn('Unable to read course_access_links:', err);
-      return [];
     }
+    return Array.from(byToken.values()).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
   }
 
   async approveCourseAccessByAdmin(params: {
@@ -1091,10 +1211,43 @@ export class LmsService {
       adminNote: resolvedNote,
     };
 
+    let serverApproved = false;
+    try {
+      const headers = await this.getAdminApiAuthHeaders();
+      if (headers['Authorization'] || headers['X-Firebase-Id-Token']) {
+        const res = await fetch('/api/admin/course-access/approve', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            enrollmentId: docId,
+            tokenId,
+            studentId: existing?.studentId || resolvedStudentId,
+            studentName: cleanName,
+            studentEmail: cleanEmail || existing?.studentEmail || '',
+            mobileNumber: cleanMobile,
+            registrationNumber: regNo,
+            courseId: params.courseId,
+            courseTitle: params.courseTitle || existing?.courseTitle || params.courseId,
+            feeAmount: resolvedFee,
+            reviewNote: resolvedNote,
+          }),
+        });
+        if (res.ok) {
+          serverApproved = true;
+        }
+      }
+    } catch (err) {
+      console.warn('Server approval sync warning:', err);
+    }
+
+    let firestoreApproved = false;
     try {
       await setDoc(doc(db, 'course_access_links', tokenId), stripUndefinedDeep(accessLink));
+      firestoreApproved = true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `course_access_links/${tokenId}`);
+      if (!serverApproved) {
+        handleFirestoreError(err, OperationType.CREATE, `course_access_links/${tokenId}`);
+      }
     }
 
     const updatedEnrollment: CourseEnrollment = {
@@ -1124,8 +1277,17 @@ export class LmsService {
 
     try {
       await setDoc(doc(db, 'course_enrollments', docId), stripUndefinedDeep(updatedEnrollment), { merge: true });
+      firestoreApproved = true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `course_enrollments/${docId}`);
+      if (!serverApproved && !firestoreApproved) {
+        handleFirestoreError(err, OperationType.WRITE, `course_enrollments/${docId}`);
+      }
+    }
+
+    try {
+      standaloneMockService.saveEnrollment(updatedEnrollment);
+    } catch {
+      // non-blocking
     }
 
     const accessUrl = buildCourseAccessUrl(updatedEnrollment.courseId, tokenId);
@@ -1206,11 +1368,7 @@ export class LmsService {
       const txResult = await runTransaction(db, async (tx) => {
         const snap = await tx.get(linkRef);
         if (!snap.exists()) {
-          return {
-            ok: false as const,
-            code: 'INVALID' as const,
-            message: 'This course access link could not be found. Please check the link sent by Admin on WhatsApp.',
-          };
+          throw new Error('FIRESTORE_LINK_NOT_FOUND');
         }
 
         const link = { tokenId: snap.id, ...(snap.data() as any) } as CourseAccessLink;
@@ -1358,12 +1516,88 @@ export class LmsService {
         // non-blocking
       }
 
+      // Also mark redeemed on Express server store to keep both stores consistent
+      fetch('/api/course-access/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tokenId: cleanToken,
+          studentUid: userUid,
+          studentEmail: userEmail,
+          studentName: userName,
+        }),
+      }).catch(() => {});
+
       return {
         ok: true,
         enrollment: activatedEnrollment,
         alreadyActivatedBySelf: txResult.alreadyActivatedBySelf,
       };
     } catch (err: any) {
+      // Fallback: redeem against the Express server store (e.g. when Admin approved via Username/Password session)
+      try {
+        const srvRes = await fetch('/api/course-access/redeem', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tokenId: cleanToken,
+            studentUid: userUid,
+            studentEmail: userEmail,
+            studentName: userName,
+          }),
+        });
+        const srvData = await srvRes.json().catch(() => null);
+        if (srvRes.ok && srvData?.ok && srvData?.enrollment) {
+          const activatedEnrollment = srvData.enrollment as CourseEnrollment;
+          try {
+            if (typeof window !== 'undefined') {
+              const cacheKey = `openframe_verified_enrollments_v1_${userUid}`;
+              const raw = localStorage.getItem(cacheKey);
+              const list: CourseEnrollment[] = raw ? JSON.parse(raw) : [];
+              const idx = list.findIndex(
+                (e) =>
+                  e.courseId.toLowerCase() === activatedEnrollment.courseId.toLowerCase() ||
+                  e.id === activatedEnrollment.id
+              );
+              if (idx >= 0) list[idx] = activatedEnrollment;
+              else list.unshift(activatedEnrollment);
+              localStorage.setItem(cacheKey, JSON.stringify(list.slice(0, 100)));
+            }
+            standaloneMockService.saveEnrollment(activatedEnrollment);
+          } catch {
+            // non-blocking
+          }
+          return {
+            ok: true,
+            enrollment: activatedEnrollment,
+            alreadyActivatedBySelf: Boolean(srvData.alreadyRedeemedBySelf),
+          };
+        }
+        if (srvData?.code === 'ALREADY_REDEEMED') {
+          return {
+            ok: false,
+            code: 'ALREADY_USED',
+            message: srvData.error || 'This single-use course access link has already been used.',
+          };
+        }
+        if (srvData?.code === 'EMAIL_MISMATCH') {
+          return {
+            ok: false,
+            code: 'EMAIL_MISMATCH',
+            message: srvData.error || 'This access link was issued for a different email account.',
+          };
+        }
+        if (srvData?.code === 'REVOKED') {
+          return {
+            ok: false,
+            code: 'REVOKED',
+            message: srvData.error || 'This access link was revoked by Admin.',
+          };
+        }
+      } catch {
+        // continue to standard error mapping
+      }
+
       const code = String(err?.code || '');
       if (code === 'permission-denied') {
         return {
@@ -1377,7 +1611,7 @@ export class LmsService {
       return {
         ok: false,
         code: 'ERROR',
-        message: 'Could not verify your course access link right now. Please try again or contact OpenFrame Admin.',
+        message: 'Could not verify your course access link right now. Please try again.',
       };
     }
   }
@@ -1406,6 +1640,31 @@ export class LmsService {
       }
     }
 
+    let serverRejected = false;
+    try {
+      const headers = await this.getAdminApiAuthHeaders();
+      if (headers['Authorization'] || headers['X-Firebase-Id-Token']) {
+        const res = await fetch('/api/admin/course-access/reject', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            enrollmentId: docId,
+            reviewNote: (params.reviewNote || 'Course access revoked by Admin').trim().slice(0, 580),
+          }),
+        });
+        if (res.ok) serverRejected = true;
+        if (tokenToRevoke) {
+          await fetch('/api/admin/course-access/revoke-link', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ tokenId: tokenToRevoke }),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+
     if (tokenToRevoke) {
       await updateDoc(doc(db, 'course_access_links', tokenToRevoke), {
         status: 'revoked',
@@ -1422,7 +1681,9 @@ export class LmsService {
         updatedAt: now,
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `course_enrollments/${docId}`);
+      if (!serverRejected) {
+        handleFirestoreError(err, OperationType.UPDATE, `course_enrollments/${docId}`);
+      }
     }
 
     if (params.studentId && !params.studentId.startsWith('email_')) {

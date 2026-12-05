@@ -1339,13 +1339,13 @@ export const CourseLearningPage: React.FC = () => {
     return (
       <div className="min-h-screen bg-[#FAF7F2] flex flex-col items-center justify-center p-6">
         <div className="max-w-xl w-full bg-white border border-slate-200 rounded-2xl p-7 shadow-lg text-left space-y-5">
-          {/* 2-Step Banner: Step 1 Request & Contact Admin -> Step 2 Admin Unlocks Course */}
+          {/* 2-Step Banner: Step 1 Request Course Access -> Step 2 Admin Unlocks Course */}
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div className="rounded-xl bg-[#123D32] text-white px-3 py-2 font-bold flex items-center gap-2">
               <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center shrink-0">
                 {pendingAccessRequest ? '✓' : '1'}
               </span>
-              <span>Request &amp; Contact Admin</span>
+              <span>Request &amp; Notify Admin</span>
             </div>
             <div
               className={`rounded-xl px-3 py-2 font-semibold flex items-center gap-2 ${
@@ -1373,7 +1373,7 @@ export const CourseLearningPage: React.FC = () => {
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#123D32]">
                 {pendingAccessRequest
                   ? 'Access Request Sent · Pending Admin Approval'
-                  : 'Contact Admin for Course Access'}
+                  : 'Request Course Access & Notify Admin'}
               </div>
               <h1 className="text-lg font-bold text-[#18221F]">{course.title}</h1>
             </div>
@@ -1454,7 +1454,7 @@ export const CourseLearningPage: React.FC = () => {
                   onClick={() => setEnrollModalOpen(true)}
                   className="px-3.5 py-2 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs cursor-pointer"
                 >
-                  Contact Admin for Your Own Course Access
+                  Request Course Access &amp; Notify Admin
                 </button>
               </div>
             </div>

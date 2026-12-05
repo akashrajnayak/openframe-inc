@@ -24,6 +24,7 @@ import {
 } from './server/youtubeDiscoveryEngine';
 import { registerGeminiStudioRoutes } from './server/geminiStudioRouter.ts';
 import { registerAdminAuthRoutes } from './server/adminAuthRouter.ts';
+import { registerCourseAccessRoutes } from './server/courseAccessRouter.ts';
 import {
   detectQueryLanguage,
   normalizeAndExpandQuery,
@@ -5858,6 +5859,7 @@ ${JSON.stringify({
 
   registerGeminiStudioRoutes(app);
   registerAdminAuthRoutes(app);
+  registerCourseAccessRoutes(app);
 
   // Ensure unmatched /api/* endpoints always return JSON rather than HTML/plain-text fallbacks
   app.all('/api/*', (_req, res) => {

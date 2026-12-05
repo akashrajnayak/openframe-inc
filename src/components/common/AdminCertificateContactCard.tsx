@@ -86,49 +86,53 @@ export const AdminCertificateContactCard: React.FC<AdminCertificateContactCardPr
         </div>
       </div>
 
-      {/* Contact summary strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-white/90 border border-slate-200/80 rounded-xl p-3">
-        <div className="flex items-center gap-2 text-slate-700">
-          <Phone className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              Admin Phone &amp; WhatsApp
+      {/* Contact summary strip (certificate mode only) */}
+      {!isCourseAccess && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-white/90 border border-slate-200/80 rounded-xl p-3">
+          <div className="flex items-center gap-2 text-slate-700">
+            <Phone className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Admin Phone &amp; WhatsApp
+              </div>
+              <div className="font-bold text-slate-900 tabular-nums">{adminInfo.phoneDisplay}</div>
             </div>
-            <div className="font-bold text-slate-900 tabular-nums">{adminInfo.phoneDisplay}</div>
+          </div>
+          <div className="flex items-center gap-2 text-slate-700">
+            <Mail className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Admin Certification Email
+              </div>
+              <div className="font-bold text-slate-900 truncate">{adminInfo.email}</div>
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-slate-700">
-          <Mail className="w-3.5 h-3.5 text-[#123D32] shrink-0" />
-          <div className="min-w-0">
-            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-              {isCourseAccess ? 'Admin Access Email' : 'Admin Certification Email'}
-            </div>
-            <div className="font-bold text-slate-900 truncate">{adminInfo.email}</div>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Direct action links */}
       <div className="flex flex-wrap items-center gap-2">
         {!isCourseAccess && (
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors"
-          >
-            <MessageCircle className="w-4 h-4" />
-            <span>WhatsApp Admin for Certificate</span>
-          </a>
-        )}
+          <>
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>WhatsApp Admin for Certificate</span>
+            </a>
 
-        <a
-          href={`tel:${adminInfo.phoneTel}`}
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs shadow-xs transition-colors"
-        >
-          <Phone className="w-3.5 h-3.5" />
-          <span>Call Admin ({adminInfo.phoneDisplay})</span>
-        </a>
+            <a
+              href={`tel:${adminInfo.phoneTel}`}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs shadow-xs transition-colors"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>Call Admin ({adminInfo.phoneDisplay})</span>
+            </a>
+          </>
+        )}
 
         <a
           href={emailUrl}

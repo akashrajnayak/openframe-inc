@@ -54,6 +54,12 @@ export interface AdminCredentialSession {
   expiresAt?: string;
 }
 
+// Held strictly in JS memory (never written to localStorage/sessionStorage)
+let activeAdminBearerTokenInMemory: string | null = null;
+export function getActiveAdminBearerToken(): string | null {
+  return activeAdminBearerTokenInMemory;
+}
+
 interface AuthContextType {
   currentUser: User | null;
   adminProfile: AdminUser | null;
@@ -252,6 +258,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: (data.admin.role as AdminRole) || 'Super Admin',
       expiresAt: data.admin.expiresAt,
     };
+    activeAdminBearerTokenInMemory = data.token;
     setAdminBearerToken(data.token);
     setAdminCredentialSession(session);
     return session;
@@ -280,6 +287,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       role: (data.admin.role as AdminRole) || 'Super Admin',
       expiresAt: data.admin.expiresAt,
     };
+    activeAdminBearerTokenInMemory = data.token;
     setAdminBearerToken(data.token);
     setAdminCredentialSession(session);
     return session;
@@ -400,6 +408,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     setAuthError(null);
     const activeToken = adminBearerToken;
+    activeAdminBearerTokenInMemory = null;
     setAdminBearerToken(null);
     setAdminCredentialSession(null);
     if (activeToken) {

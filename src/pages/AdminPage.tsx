@@ -124,6 +124,7 @@ export const AdminPage: React.FC = () => {
     currentUser,
     adminProfile,
     adminCredentialSession,
+    adminBearerToken,
     isAdminSession,
     isSuperAdmin,
     loginGoogle,
@@ -369,7 +370,18 @@ export const AdminPage: React.FC = () => {
     loadData();
     void refreshMarketplaceCount();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdminSession, currentUser?.uid]);
+  }, [isAdminSession, currentUser?.uid, adminBearerToken]);
+
+  // Refresh live course requests whenever Admin returns to the browser tab
+  useEffect(() => {
+    if (!isAdminSession) return;
+    const onFocus = () => {
+      void refreshMarketplaceCount();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAdminSession, currentUser?.uid, adminBearerToken]);
 
   // Real-time Firestore listener for incoming student Course Access Requests
   useEffect(() => {
@@ -1187,10 +1199,10 @@ export const AdminPage: React.FC = () => {
                 </div>
                 <div>
                   <p className="text-xs font-bold text-amber-950">
-                    Connect Google (akashrajnayak@gmail.com) to Stream Live Student Course Requests
+                    Optional: Connect Google (akashrajnayak@gmail.com) for Firebase Real-Time Sync
                   </p>
                   <p className="text-[11px] text-amber-800 mt-0.5">
-                    You signed in with Admin Username &amp; Password. Link your Super Admin Google account once so incoming student course access requests from other devices sync live from Firebase.
+                    Incoming student course requests are already syncing via the OpenFrame server. Connect Google if you also want live Firestore real-time stream updates.
                   </p>
                 </div>
               </div>

@@ -14,7 +14,6 @@ import {
   IdCard,
   BookOpen,
   Loader2,
-  MessageCircle,
   Clock,
   RefreshCw,
   Send,
@@ -31,11 +30,6 @@ import {
   compute90PercentCoursePricing,
   formatInr,
 } from '../../utils/pricingEngine';
-import {
-  ADMIN_CONTACT_PHONE_DISPLAY,
-  ADMIN_CONTACT_TEL_HREF,
-  buildAdminAccessWhatsAppUrl,
-} from '../../utils/adminContact';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { AdminCertificateContactCard } from './AdminCertificateContactCard';
 
@@ -320,7 +314,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
       setIsSubmitted(true);
     } catch (err: any) {
       setErrorMsg(
-        err?.message || 'Could not send your course access request right now. Please contact Admin directly via WhatsApp or Call.'
+        err?.message || 'Could not send your course access request right now. Please try again in a moment.'
       );
     } finally {
       setIsSubmitting(false);
@@ -341,7 +335,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
       if (approved) {
         setIsApproved(true);
       } else {
-        setStatusNotice('Still pending Admin approval. Message or call Admin below for immediate activation.');
+        setStatusNotice('Your request is in the Admin Dashboard queue and awaiting approval. Please check back once Admin approves it.');
       }
     } catch {
       setStatusNotice('Unable to check status right now. Try again in a moment.');
@@ -370,8 +364,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
     note: accessNote.trim() || undefined,
   };
 
-  const directWhatsAppUrl = buildAdminAccessWhatsAppUrl(contactContext);
-
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-4 overflow-y-auto">
       <div
@@ -383,7 +375,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
           <div className="min-w-0">
             <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-200">
               <GraduationCap className="w-4 h-4" />
-              <span>OpenFrame Course Access · Contact Admin</span>
+              <span>OpenFrame Course Access · Notify Admin</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold mt-1 text-white truncate">
               {courseTitle}
@@ -435,7 +427,7 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     >
                       {isApproved
                         ? 'Admin has approved your course access. Open your Course Learning Workspace now.'
-                        : 'Admin has been notified of your request. Contact Admin directly via WhatsApp or Call below for immediate approval.'}
+                        : 'Your request has been sent directly to the OpenFrame Admin Dashboard for approval. Once Admin approves your request, your course unlocks automatically and Admin will share your personal course access link.'}
                     </p>
                   </div>
                 </div>
@@ -521,20 +513,22 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 </div>
               </div>
 
-              <AdminCertificateContactCard
-                mode={isApproved ? 'certificate' : 'course_access'}
-                compact
-                context={contactContext}
-              />
+              {isApproved && (
+                <AdminCertificateContactCard
+                  mode="certificate"
+                  compact
+                  context={contactContext}
+                />
+              )}
             </div>
           ) : (
             <form onSubmit={handleSubmitAccessRequest} className="space-y-5 text-xs">
-              {/* Fee & Contact Admin Banner */}
-              <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-amber-50/60 border border-emerald-200/80 space-y-2.5">
+              {/* Fee & Direct Admin Approval Banner */}
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50/90 to-amber-50/60 border border-emerald-200/80 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[#123D32]">
-                      {pricing.bandLabel} · Contact Admin for Course Access
+                      {pricing.bandLabel} · Direct Admin Course Approval
                     </div>
                     <div className="flex items-baseline gap-2 mt-0.5 tabular-nums">
                       <span className="text-2xl font-extrabold text-slate-900">
@@ -553,25 +547,9 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     <span>Direct Admin Approval</span>
                   </span>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <a
-                    href={directWhatsAppUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    <span>WhatsApp Admin</span>
-                  </a>
-                  <a
-                    href={ADMIN_CONTACT_TEL_HREF}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-[11px] font-bold transition-colors"
-                  >
-                    <Phone className="w-3.5 h-3.5 text-[#123D32]" />
-                    <span>Call {ADMIN_CONTACT_PHONE_DISPLAY}</span>
-                  </a>
-                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Click <strong>Request Course Access &amp; Notify Admin</strong> below. Your request goes straight to the Admin Dashboard for approval.
+                </p>
               </div>
 
               {!currentUser && (
@@ -877,11 +855,11 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 </span>
               </label>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              <div className="pt-1">
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="flex-1 py-3.5 px-5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
+                  className="w-full py-3.5 px-5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
@@ -895,15 +873,6 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     </>
                   )}
                 </button>
-                <a
-                  href={directWhatsAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>WhatsApp Admin</span>
-                </a>
               </div>
             </form>
           )}

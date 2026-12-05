@@ -194,7 +194,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
         setStep('requested');
         if (isManualRefresh) {
           setStatusNotice(
-            'Your request is still pending Admin approval. Contact Admin via WhatsApp or Call below for immediate activation, then check again.'
+            'Your request is in the Admin Dashboard queue and awaiting approval. Please check back once Admin approves it.'
           );
         }
       } else {
@@ -974,7 +974,7 @@ export const CourseEnrollmentModal: React.FC<CourseEnrollmentModalProps> = ({
                   ) : (
                     <>
                       <Send className="w-4 h-4 text-emerald-300" />
-                      <span>Submit Course Request &amp; Notify Admin</span>
+                      <span>Request Course Access &amp; Notify Admin</span>
                     </>
                   )}
                 </button>

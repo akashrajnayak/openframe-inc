@@ -1215,7 +1215,7 @@ export const EducationPage: React.FC = () => {
                       onClick={() => openCourseAccessModalForEducationItem(course)}
                       className="py-2.5 px-3 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-semibold transition-colors flex items-center justify-center space-x-1 text-center shadow cursor-pointer"
                     >
-                      <span>Contact Admin</span>
+                      <span>Request Access</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -1391,7 +1391,7 @@ export const EducationPage: React.FC = () => {
                   onClick={() => openCourseAccessModalForEducationItem(selectedCourseForModal)}
                   className="px-6 py-2.5 rounded-xl bg-[#123D32] hover:bg-[#0D2E25] text-white text-xs font-bold transition-colors flex items-center space-x-1.5 shadow cursor-pointer"
                 >
-                  <span>Contact Admin for Access</span>
+                  <span>Request Course Access &amp; Notify Admin</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
