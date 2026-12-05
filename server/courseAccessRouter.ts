@@ -298,8 +298,32 @@ export function registerCourseAccessRoutes(app: Express): void {
     }
 
     const now = new Date().toISOString();
-    const studentName = cleanStr(body.studentName, 120) || 'OpenFrame Learner';
+    const studentName = cleanStr(body.studentName, 120) || '';
     const studentEmail = (cleanStr(body.studentEmail, 120) || '').toLowerCase();
+    const cleanMobileDigits = String(body.mobileNumber || body.studentPhone || '').replace(/\D/g, '').slice(0, 10);
+    const studentIdNumber = cleanStr(body.studentIdNumber, 64) || '';
+    const dob = cleanStr(body.dob, 30) || '';
+    const institution = cleanStr(body.institution, 160) || '';
+
+    if (studentName.length < 2) {
+      return res.status(400).json({ ok: false, error: 'Full Name is compulsory for Student KYC.' });
+    }
+    if (!studentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(studentEmail)) {
+      return res.status(400).json({ ok: false, error: 'A valid Email Address is compulsory for Student KYC.' });
+    }
+    if (cleanMobileDigits.length !== 10) {
+      return res.status(400).json({ ok: false, error: 'A 10-digit Mobile / WhatsApp Number is compulsory.' });
+    }
+    if (studentIdNumber.length < 2) {
+      return res.status(400).json({ ok: false, error: 'Student / Roll ID is compulsory for Student KYC.' });
+    }
+    if (!dob) {
+      return res.status(400).json({ ok: false, error: 'Date of Birth is compulsory for Student KYC.' });
+    }
+    if (institution.length < 2) {
+      return res.status(400).json({ ok: false, error: 'School / College / Organization name is compulsory.' });
+    }
+
     const feeRaw = Number(body.feeAmount);
     const feeAmount = Number.isFinite(feeRaw) && feeRaw >= 0 && feeRaw <= 500000 ? Math.round(feeRaw) : 300;
     const regNo =
@@ -313,13 +337,13 @@ export function registerCourseAccessRoutes(app: Express): void {
       studentId,
       studentName,
       studentEmail,
-      studentPhone: cleanStr(body.studentPhone || body.mobileNumber, 24) || existing?.studentPhone,
-      mobileNumber: cleanStr(body.mobileNumber || body.studentPhone, 24) || existing?.mobileNumber,
+      studentPhone: cleanMobileDigits,
+      mobileNumber: cleanMobileDigits,
       alternativeMobileNumber: cleanStr(body.alternativeMobileNumber, 24) || existing?.alternativeMobileNumber,
-      dob: cleanStr(body.dob, 30) || existing?.dob,
+      dob,
       city: cleanStr(body.city, 80) || existing?.city,
       district: cleanStr(body.district, 80) || existing?.district,
-      institution: cleanStr(body.institution, 160) || existing?.institution,
+      institution,
       educationLevel: cleanStr(body.educationLevel, 80) || existing?.educationLevel,
       degreeOrClass: cleanStr(body.degreeOrClass, 100) || existing?.degreeOrClass,
       parentName: cleanStr(body.parentName, 120) || existing?.parentName,
@@ -332,7 +356,7 @@ export function registerCourseAccessRoutes(app: Express): void {
       pincode: cleanStr(body.pincode, 12) || existing?.pincode,
       state: cleanStr(body.state, 80) || existing?.state,
       registrationNumber: regNo,
-      studentIdNumber: cleanStr(body.studentIdNumber, 64) || existing?.studentIdNumber,
+      studentIdNumber,
       courseId,
       courseTitle,
       courseCategory: cleanStr(body.courseCategory, 120) || existing?.courseCategory,

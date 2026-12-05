@@ -138,26 +138,46 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
   if (!isOpen) return null;
 
   const validateForm = (): string | null => {
+    const cleanName = fullName.trim();
     const cleanEmail = emailAddress.trim();
     const cleanMobile = mobileNumber.replace(/\D/g, '');
     const cleanAltMobile = alternativeMobileNumber.replace(/\D/g, '');
+    const cleanStudentId = studentIdNumber.trim();
+    const cleanInstitution = schoolCollegeName.trim();
     const cleanPin = pincode.replace(/\D/g, '');
     const cleanParentMobile = parentMobile.replace(/\D/g, '');
 
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return 'Please enter a valid email address (or leave it blank).';
+    if (cleanName.length < 2) {
+      return 'Full Name is compulsory. Please enter your full legal name.';
     }
-    if (cleanMobile.length > 0 && cleanMobile.length !== 10) {
-      return 'Primary mobile number must be 10 digits (or leave it blank).';
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return 'A valid Email Address is compulsory.';
+    }
+    if (cleanMobile.length !== 10) {
+      return 'A 10-digit Mobile / WhatsApp Number is compulsory.';
     }
     if (cleanAltMobile.length > 0 && cleanAltMobile.length !== 10) {
       return 'Alternative mobile number must be 10 digits (or leave it blank).';
     }
+    if (cleanStudentId.length < 2) {
+      return 'Student / Roll ID (USN / Roll No. / School or College ID) is compulsory.';
+    }
+    if (!dob) {
+      return 'Date of Birth is compulsory for Student KYC verification.';
+    }
+    if (cleanInstitution.length < 2) {
+      return 'School / College / Company name is compulsory.';
+    }
     if (cleanPin.length > 0 && cleanPin.length !== 6) {
       return 'Pin Code must be 6 digits (or leave it blank).';
     }
-    if (isMinor && cleanParentMobile.length > 0 && cleanParentMobile.length !== 10) {
-      return 'Guardian mobile number must be 10 digits (or leave it blank).';
+    if (isMinor) {
+      if (parentName.trim().length < 2) {
+        return 'Parent / Guardian Name is compulsory for learners under 18.';
+      }
+      if (cleanParentMobile.length !== 10) {
+        return 'A 10-digit Guardian Mobile number is compulsory for learners under 18.';
+      }
     }
     if (!consentAccepted) {
       return 'Please accept the DPDP Act 2023 consent checkbox.';
@@ -575,23 +595,26 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 </div>
               )}
 
-              {/* Section 1: Identity (Optional) */}
+              {/* Section 1: Student KYC Identity & Contact (Compulsory) */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-200 pb-1.5">
                   <div className="flex items-center gap-2">
                     <User className="w-3.5 h-3.5 text-[#123D32]" />
                     <span>1. Student KYC Identity &amp; Contact</span>
                   </div>
-                  <span className="text-[10px] font-semibold normal-case text-slate-400">
-                    Optional
+                  <span className="text-[10px] font-bold normal-case text-rose-600">
+                    * Compulsory for Admin Verification
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Full Name</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Full Name <span className="text-rose-600">*</span>
+                    </label>
                     <input
                       type="text"
+                      required
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Full legal name"
@@ -601,10 +624,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Mail className="w-3 h-3 text-slate-400" />
-                      <span>Email Address</span>
+                      <span>
+                        Email Address <span className="text-rose-600">*</span>
+                      </span>
                     </label>
                     <input
                       type="email"
+                      required
                       value={emailAddress}
                       onChange={(e) => setEmailAddress(e.target.value)}
                       placeholder="student@example.com"
@@ -614,10 +640,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Phone className="w-3 h-3 text-slate-400" />
-                      <span>Mobile / WhatsApp Number</span>
+                      <span>
+                        Mobile / WhatsApp Number <span className="text-rose-600">*</span>
+                      </span>
                     </label>
                     <input
                       type="tel"
+                      required
                       inputMode="numeric"
                       maxLength={10}
                       value={mobileNumber}
@@ -627,7 +656,9 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-slate-700 mb-1">Alternative Mobile</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Alternative Mobile <span className="text-slate-400 font-normal">(Optional)</span>
+                    </label>
                     <input
                       type="tel"
                       inputMode="numeric"
@@ -643,10 +674,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <IdCard className="w-3 h-3 text-slate-400" />
-                      <span>Student / Roll ID</span>
+                      <span>
+                        Student / Roll ID <span className="text-rose-600">*</span>
+                      </span>
                     </label>
                     <input
                       type="text"
+                      required
                       value={studentIdNumber}
                       onChange={(e) => setStudentIdNumber(e.target.value)}
                       placeholder="USN / Roll No. / College ID"
@@ -656,10 +690,13 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                   <div>
                     <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
                       <Calendar className="w-3 h-3 text-slate-400" />
-                      <span>Date of Birth</span>
+                      <span>
+                        Date of Birth <span className="text-rose-600">*</span>
+                      </span>
                     </label>
                     <input
                       type="date"
+                      required
                       value={dob}
                       onChange={(e) => setDob(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#123D32] focus:bg-white"
@@ -689,9 +726,12 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                     </select>
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block font-bold text-slate-700 mb-1">School / College / Company</label>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      School / College / Company <span className="text-rose-600">*</span>
+                    </label>
                     <input
                       type="text"
+                      required
                       value={schoolCollegeName}
                       onChange={(e) => setSchoolCollegeName(e.target.value)}
                       placeholder="Institution or workplace name"
@@ -798,18 +838,24 @@ export const StudentRegistrationModal: React.FC<StudentRegistrationModalProps> =
                 <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2.5">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block font-bold text-amber-950 mb-1">Parent / Guardian Name</label>
+                      <label className="block font-bold text-amber-950 mb-1">
+                        Parent / Guardian Name <span className="text-rose-600">*</span>
+                      </label>
                       <input
                         type="text"
+                        required
                         value={parentName}
                         onChange={(e) => setParentName(e.target.value)}
                         className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-slate-900"
                       />
                     </div>
                     <div>
-                      <label className="block font-bold text-amber-950 mb-1">Guardian Mobile</label>
+                      <label className="block font-bold text-amber-950 mb-1">
+                        Guardian Mobile <span className="text-rose-600">*</span>
+                      </label>
                       <input
                         type="tel"
+                        required
                         inputMode="numeric"
                         maxLength={10}
                         value={parentMobile}
